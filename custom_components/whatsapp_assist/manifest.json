@@ -1,0 +1,19 @@
+{
+  "domain": "whatsapp_assist",
+  "name": "WhatsApp Assist Bridge",
+  "codeowners": [
+    "@HomeMindIL"
+  ],
+  "config_flow": true,
+  "dependencies": [
+    "http",
+    "conversation",
+    "person"
+  ],
+  "documentation": "https://github.com/HomeMindIL/whatsapp-assist-bridge",
+  "integration_type": "service",
+  "iot_class": "cloud_push",
+  "issue_tracker": "https://github.com/HomeMindIL/whatsapp-assist-bridge/issues",
+  "requirements": [],
+  "version": "1.0.0"
+}

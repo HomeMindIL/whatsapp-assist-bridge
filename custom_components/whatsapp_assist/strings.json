@@ -1,0 +1,56 @@
+{
+  "config": {
+    "step": {
+      "user": {
+        "title": "WhatsApp Assist Bridge",
+        "description": "Paste the values from your Meta app (WhatsApp > API Setup, and App settings > Basic for the app secret). In Meta's webhook form use your external Home Assistant URL followed by {webhook_path}",
+        "data": {
+          "phone_number_id": "Phone number ID",
+          "access_token": "Access token (permanent System User token)",
+          "app_secret": "App secret",
+          "verify_token": "Verify token (copy it into Meta's webhook form)",
+          "senders": "Allowed people, one per line: number=person (e.g. 15551234567=person.alex)",
+          "agent_id": "Conversation agent (empty = Home Assistant default)",
+          "fallback_agent_id": "Backup agent if the first one fails (optional)",
+          "language": "Language"
+        }
+      }
+    },
+    "error": {
+      "auth": "Meta rejected the phone number ID or the access token",
+      "cannot_connect": "Could not reach graph.facebook.com",
+      "senders": "Write one person per line as number=person.entity_id (e.g. 0500000000=person.dana)",
+      "verify_token": "Use at least 16 characters"
+    },
+    "abort": {
+      "already_configured": "This WhatsApp number is already set up"
+    }
+  },
+  "options": {
+    "step": {
+      "init": {
+        "title": "WhatsApp Assist Bridge options",
+        "description": "Leave the token and the secret empty to keep the current ones.",
+        "data": {
+          "access_token": "New access token (optional)",
+          "app_secret": "New app secret (optional)",
+          "senders": "Allowed people, one per line: number=person (e.g. 15551234567=person.alex)",
+          "agent_id": "Conversation agent (empty = Home Assistant default)",
+          "fallback_agent_id": "Backup agent if the first one fails (optional)",
+          "language": "Language",
+          "session_minutes": "Keep the conversation context for (minutes)",
+          "extra_prompt": "Extra instructions for the agent in WhatsApp (optional)",
+          "template_name": "Alert template name",
+          "template_language": "Alert template language code (empty = language above)",
+          "graph_version": "Graph API version"
+        }
+      }
+    },
+    "error": {
+      "auth": "Meta rejected the phone number ID or the access token",
+      "cannot_connect": "Could not reach graph.facebook.com",
+      "senders": "Write one person per line as number=person.entity_id (e.g. 0500000000=person.dana)",
+      "verify_token": "Use at least 16 characters"
+    }
+  }
+}

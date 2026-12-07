@@ -1,0 +1,438 @@
+"""WhatsApp Assist Bridge: chat with your Home Assistant conversation agent over the official WhatsApp Cloud API.
+
+Flow: Meta -> POST {external URL}/api/whatsapp_assist/webhook (signed with the Meta app secret)
+      -> signature check -> sender allow-list -> conversation agent (as the sender's HA user)
+      -> reply in the same WhatsApp chat.
+No third-party relay: Meta calls your Home Assistant directly through its external HTTPS URL
+(for example Home Assistant Cloud remote access).
+"""
+from __future__ import annotations
+
+import hashlib
+import hmac
+import json
+import logging
+import time
+from dataclasses import dataclass, field
+
+from aiohttp import web
+import voluptuous as vol
+
+from homeassistant.components import conversation
+from homeassistant.components.http import HomeAssistantView
+from homeassistant.config_entries import ConfigEntry
+from homeassistant.core import Context, HomeAssistant, ServiceCall, SupportsResponse
+from homeassistant.exceptions import HomeAssistantError
+from homeassistant.helpers import intent
+from homeassistant.helpers.aiohttp_client import async_get_clientsession
+from homeassistant.helpers.service import async_register_admin_service
+import homeassistant.helpers.config_validation as cv
+from homeassistant.helpers.storage import Store
+
+from .const import (
+    CONF_ACCESS_TOKEN, CONF_AGENT_ID, CONF_APP_SECRET, CONF_EXTRA_PROMPT, CONF_FALLBACK_AGENT_ID,
+    CONF_GRAPH_VERSION, CONF_LANGUAGE, CONF_PHONE_NUMBER_ID, CONF_SENDERS, CONF_SESSION_MINUTES,
+    CONF_TEMPLATE_LANGUAGE, CONF_TEMPLATE_NAME, CONF_VERIFY_TOKEN, DEFAULT_GRAPH_VERSION, DEFAULT_LANGUAGE,
+    DEFAULT_COUNTRY_CODE, DEFAULT_SESSION_MINUTES, DEFAULT_TEMPLATE_NAME, DOMAIN, EVENT_FALLBACK, EVENT_MESSAGE, MAX_MESSAGE_AGE,
+    MAX_TEXT, WEBHOOK_PATH, WINDOW_SECONDS,
+)
+from .fallback import converse_with_fallback, is_read_only, summarize_actions
+from .messages import RESET_WORDS, texts
+
+_LOGGER = logging.getLogger(__name__)
+
+
+def normalize_number(raw: str, country_code: str = DEFAULT_COUNTRY_CODE) -> str | None:
+    """Phone number -> digits only (WhatsApp wa_id).
+
+    '+972 50-000-0000' / '00972500000000' -> '972500000000'. A local number with a leading 0
+    ('050-0000000') gets the default country code (Israel, 972).
+    """
+    s = str(raw or "").strip()
+    digits = "".join(ch for ch in s if ch.isdigit())
+    if s.startswith("00"):
+        digits = digits[2:]
+    elif digits.startswith("0") and not s.startswith("+"):
+        digits = country_code + digits[1:]
+    return digits if 8 <= len(digits) <= 15 else None
+
+
+def parse_senders(text: str) -> tuple[dict[str, str], list[str]]:
+    """Lines 'number=person.entity_id' -> ({wa_id: person}, [invalid parts])."""
+    out: dict[str, str] = {}
+    bad: list[str] = []
+    for part in (text or "").replace("\n", ",").split(","):
+        part = part.strip()
+        if not part:
+            continue
+        if "=" not in part:
+            bad.append(part)
+            continue
+        num, person = (x.strip() for x in part.split("=", 1))
+        wa_id = normalize_number(num)
+        if not wa_id or not person.startswith("person."):
+            bad.append(part)
+            continue
+        out[wa_id] = person
+    return out, bad
+
+
+@dataclass
+class Runtime:
+    entry: ConfigEntry
+    senders: dict[str, str]
+    seen: dict[str, float] = field(default_factory=dict)  # message id -> time (Meta re-deliveries)
+    sessions: dict[str, tuple[str, float]] = field(default_factory=dict)  # wa_id -> (conversation_id, last)
+    last_inbound: dict[str, float] = field(default_factory=dict)  # wa_id -> time (24 h service window)
+    store: Store | None = None  # persists last_inbound across restarts
+
+    def touch(self, wa_id: str, when: float) -> None:
+        self.last_inbound[wa_id] = when
+        if self.store:
+            self.store.async_delay_save(lambda: {"last_inbound": self.last_inbound}, 5)
+
+    def in_window(self, wa_id: str) -> bool:
+        return time.time() - self.last_inbound.get(wa_id, 0) < WINDOW_SECONDS
+
+    def opt(self, key, default=None):
+        return self.entry.options.get(key, self.entry.data.get(key, default))
+
+    @property
+    def t(self) -> dict[str, str]:
+        return texts(self.opt(CONF_LANGUAGE, DEFAULT_LANGUAGE))
+
+
+async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
+    senders, _ = parse_senders(entry.options.get(CONF_SENDERS, entry.data.get(CONF_SENDERS, "")))
+    rt = Runtime(entry=entry, senders=senders)
+    hass.data.setdefault(DOMAIN, {})["rt"] = rt
+    rt.store = Store(hass, 1, f"{DOMAIN}.{entry.entry_id}")
+    saved = await rt.store.async_load() or {}
+    rt.last_inbound.update({k: float(v) for k, v in (saved.get("last_inbound") or {}).items()})
+    if not hass.data[DOMAIN].get("view"):
+        hass.http.register_view(WhatsAppWebhookView(hass))
+        hass.data[DOMAIN]["view"] = True
+
+    for person in senders.values():
+        st = hass.states.get(person)
+        if st is None or not st.attributes.get("user_id"):
+            _LOGGER.warning("%s has no linked Home Assistant user - messages from that number will be ignored", person)
+
+    async def graph(method: str, path: str, payload: dict | None = None, params: dict | None = None) -> dict:
+        url = f"https://graph.facebook.com/{rt.opt(CONF_GRAPH_VERSION, DEFAULT_GRAPH_VERSION)}/{path}"
+        headers = {"Authorization": f"Bearer {rt.opt(CONF_ACCESS_TOKEN)}"}
+        session = async_get_clientsession(hass)
+        async with session.request(method, url, json=payload, params=params, headers=headers, timeout=30) as r:
+            body = await r.text()
+            if r.status >= 400:
+                raise HomeAssistantError(f"WhatsApp API error {r.status}: {body[:400]}")
+            return json.loads(body or "{}")
+
+    async def send_service(call: ServiceCall):
+        to = normalize_number(call.data["to"])
+        if to not in rt.senders:
+            raise HomeAssistantError("That number is not in the allowed senders list")
+        await send_text(hass, rt, to, call.data["message"])
+        return {"sent": True, "within_24h_window": rt.in_window(to)}
+
+    async def alert_service(call: ServiceCall):
+        """Alert to a person: free text inside the 24 h window, else the approved template."""
+        targets = call.data.get("person") or []
+        if isinstance(targets, str):
+            targets = [targets]
+        by_person = {p: n for n, p in rt.senders.items()}
+        title = (call.data.get("title") or "").strip()
+        message = (call.data.get("message") or "").strip()
+        results = {}
+        for person in targets:
+            to = by_person.get(person)
+            if not to:
+                raise HomeAssistantError(f"{person} has no WhatsApp number in the allowed senders list")
+            results[person] = await send_alert(hass, rt, to, title, message)
+        return {"results": results}
+
+    async def register_service(call: ServiceCall):
+        """One-time: register the business number on the Cloud API with its 6-digit two-step PIN."""
+        return await graph("POST", f"{rt.opt(CONF_PHONE_NUMBER_ID)}/register",
+                           {"messaging_product": "whatsapp", "pin": str(call.data["pin"])})
+
+    async def subscribe_service(call: ServiceCall):
+        """One-time: subscribe the Meta app to the WhatsApp Business Account so webhooks are delivered."""
+        return await graph("POST", f"{call.data['waba_id']}/subscribed_apps", {})
+
+    async def create_template_service(call: ServiceCall):
+        """Submit an alert message template for Meta's review (one-time)."""
+        body = call.data["body"]
+        comp = {"type": "BODY", "text": body}
+        if "{{1}}" in body:
+            comp["example"] = {"body_text": [[call.data.get("example") or "Test"]]}
+        return await graph("POST", f"{call.data['waba_id']}/message_templates", {
+            "name": call.data.get("name", rt.opt(CONF_TEMPLATE_NAME, DEFAULT_TEMPLATE_NAME)),
+            "language": call.data.get("language", rt.opt(CONF_TEMPLATE_LANGUAGE) or rt.opt(CONF_LANGUAGE, DEFAULT_LANGUAGE)),
+            "category": call.data.get("category", "UTILITY"), "components": [comp]})
+
+    async def list_templates_service(call: ServiceCall):
+        return await graph("GET", f"{call.data['waba_id']}/message_templates",
+                           params={"fields": "name,status,category,language,rejected_reason", "limit": 50})
+
+    waba = vol.Match(r"^\d+$")
+    services = (
+        ("send", send_service, vol.Schema({vol.Required("to"): cv.string, vol.Required("message"): cv.string})),
+        ("alert", alert_service, vol.Schema({vol.Required("person"): vol.Any(cv.string, [cv.string]),
+                                             vol.Optional("title"): cv.string, vol.Required("message"): cv.string})),
+        ("register_number", register_service, vol.Schema({vol.Required("pin"): vol.Match(r"^\d{6}$")})),
+        ("subscribe_app", subscribe_service, vol.Schema({vol.Required("waba_id"): waba})),
+        ("create_template", create_template_service, vol.Schema({
+            vol.Required("waba_id"): waba, vol.Required("body"): cv.string,
+            vol.Optional("name"): vol.Match(r"^[a-z0-9_]+$"), vol.Optional("language"): cv.string,
+            vol.Optional("category"): vol.In(["UTILITY", "MARKETING"]), vol.Optional("example"): cv.string})),
+        ("list_templates", list_templates_service, vol.Schema({vol.Required("waba_id"): waba})),
+    )
+    # Admin-only: a non-admin Home Assistant user must not be able to send messages, change the
+    # number's PIN or submit templates. Automations and scripts (no user) are allowed.
+    for name, fn, schema in services:
+        if not hass.services.has_service(DOMAIN, name):
+            async_register_admin_service(hass, DOMAIN, name, fn, schema, SupportsResponse.OPTIONAL)
+
+    entry.async_on_unload(entry.add_update_listener(_reload))
+    _LOGGER.info("WhatsApp Assist Bridge ready: %d allowed sender(s), webhook %s", len(rt.senders), WEBHOOK_PATH)
+    return True
+
+
+async def _reload(hass: HomeAssistant, entry: ConfigEntry) -> None:
+    await hass.config_entries.async_reload(entry.entry_id)
+
+
+async def async_unload_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
+    hass.data.get(DOMAIN, {}).pop("rt", None)  # the view stays registered and answers 503 until set up again
+    return True
+
+
+# ---------------------------------------------------------------- Graph API
+
+
+async def graph_post(hass: HomeAssistant, rt: Runtime, payload: dict) -> dict:
+    url = f"https://graph.facebook.com/{rt.opt(CONF_GRAPH_VERSION, DEFAULT_GRAPH_VERSION)}/{rt.opt(CONF_PHONE_NUMBER_ID)}/messages"
+    headers = {"Authorization": f"Bearer {rt.opt(CONF_ACCESS_TOKEN)}", "Content-Type": "application/json"}
+    session = async_get_clientsession(hass)
+    async with session.post(url, json={"messaging_product": "whatsapp", **payload}, headers=headers, timeout=20) as r:
+        body = await r.text()
+        if r.status >= 400:
+            # the token is never logged; the body is Meta's error object
+            _LOGGER.error("WhatsApp API %s: %s", r.status, body[:500])
+            raise HomeAssistantError(f"WhatsApp API error {r.status}: {body[:300]}")
+        return json.loads(body or "{}")
+
+
+async def send_text(hass: HomeAssistant, rt: Runtime, to: str, text: str, reply_to: str | None = None) -> None:
+    text = (text or "").strip() or "…"
+    chunks = [text[i:i + MAX_TEXT] for i in range(0, len(text), MAX_TEXT)]
+    for i, chunk in enumerate(chunks):
+        payload = {"recipient_type": "individual", "to": to, "type": "text", "text": {"body": chunk, "preview_url": False}}
+        if reply_to and i == 0:
+            payload["context"] = {"message_id": reply_to}
+        await graph_post(hass, rt, payload)
+
+
+def _one_line(text: str, limit: int = 900) -> str:
+    """Template parameters may not contain new lines, tabs or 4+ spaces."""
+    t = " · ".join(x.strip() for x in (text or "").replace("\t", " ").splitlines() if x.strip())
+    while "    " in t:
+        t = t.replace("    ", "   ")
+    return t[:limit]
+
+
+async def send_alert(hass: HomeAssistant, rt: Runtime, to: str, title: str, message: str) -> str:
+    """Returns 'text' or 'template'. Text when the person wrote in the last ~24 h (free-form allowed)."""
+    if rt.in_window(to):
+        text = f"*{title}*\n{message}" if title else message
+        try:
+            await send_text(hass, rt, to, text)
+            return "text"
+        except HomeAssistantError as err:
+            if "131047" not in str(err):  # 131047 = outside the 24 h window -> fall back to the template
+                raise
+    param = _one_line(f"{title} – {message}" if title else message) or "…"
+    lang = rt.opt(CONF_TEMPLATE_LANGUAGE) or rt.opt(CONF_LANGUAGE, DEFAULT_LANGUAGE)
+    await graph_post(hass, rt, {"to": to, "type": "template", "template": {
+        "name": rt.opt(CONF_TEMPLATE_NAME, DEFAULT_TEMPLATE_NAME), "language": {"code": lang},
+        "components": [{"type": "body", "parameters": [{"type": "text", "text": param}]}]}})
+    return "template"
+
+
+async def mark_read_typing(hass: HomeAssistant, rt: Runtime, message_id: str) -> None:
+    """Blue ticks + 'typing…' while the agent works (best effort)."""
+    try:
+        await graph_post(hass, rt, {"status": "read", "message_id": message_id, "typing_indicator": {"type": "text"}})
+    except Exception as err:  # noqa: BLE001
+        _LOGGER.debug("read/typing failed: %s", err)
+
+
+# ---------------------------------------------------------------- webhook
+
+
+class WhatsAppWebhookView(HomeAssistantView):
+    url = WEBHOOK_PATH
+    name = "api:whatsapp_assist:webhook"
+    requires_auth = False  # Meta cannot send a HA token; every POST is verified with the app-secret signature
+
+    def __init__(self, hass: HomeAssistant) -> None:
+        self.hass = hass
+
+    def _rt(self) -> Runtime | None:
+        return self.hass.data.get(DOMAIN, {}).get("rt")
+
+    async def get(self, request: web.Request):
+        """Meta's one-time verification handshake."""
+        rt = self._rt()
+        q = request.query
+        token = str(rt.opt(CONF_VERIFY_TOKEN, "")) if rt else ""
+        if rt and len(token) >= 16 and q.get("hub.mode") == "subscribe" and hmac.compare_digest(
+                q.get("hub.verify_token", ""), token):
+            _LOGGER.info("WhatsApp webhook verified by Meta")
+            return web.Response(text=q.get("hub.challenge", "")[:200], content_type="text/plain")
+        return web.Response(status=403)
+
+    async def post(self, request: web.Request):
+        rt = self._rt()
+        if rt is None:
+            return web.Response(status=503)
+        secret = str(rt.opt(CONF_APP_SECRET, "") or "")
+        if not secret:
+            return web.Response(status=401)  # never accept unsigned traffic
+        raw = await request.read()
+        sig = request.headers.get("X-Hub-Signature-256", "")
+        expected = "sha256=" + hmac.new(secret.encode(), raw, hashlib.sha256).hexdigest()
+        if not sig or not hmac.compare_digest(sig, expected):
+            _LOGGER.warning("WhatsApp webhook: bad or missing signature - ignored")
+            return web.Response(status=401)
+        try:
+            data = json.loads(raw)
+        except ValueError:
+            return web.Response(status=400)
+        # answer Meta at once; the agent can take seconds
+        self.hass.async_create_background_task(handle_payload(self.hass, rt, data), f"{DOMAIN}_message")
+        return web.Response(status=200)
+
+
+async def handle_payload(hass: HomeAssistant, rt: Runtime, data: dict) -> None:
+    for e in data.get("entry", []):
+        for ch in e.get("changes", []):
+            value = ch.get("value", {})
+            if str(value.get("metadata", {}).get("phone_number_id", "")) != str(rt.opt(CONF_PHONE_NUMBER_ID)):
+                continue
+            for st in value.get("statuses", []):
+                if st.get("status") == "failed":
+                    _LOGGER.warning("WhatsApp delivery failed: %s", st.get("errors"))
+            for msg in value.get("messages", []):
+                try:
+                    await handle_message(hass, rt, msg)
+                except Exception:  # noqa: BLE001
+                    _LOGGER.exception("WhatsApp message handling failed")
+
+
+async def handle_message(hass: HomeAssistant, rt: Runtime, msg: dict) -> None:
+    now = time.time()
+    t = rt.t
+    mid, sender, mtype = msg.get("id", ""), msg.get("from", ""), msg.get("type")
+    rt.seen = {k: v for k, v in rt.seen.items() if now - v < 3600}
+    if not mid or mid in rt.seen:
+        return  # Meta re-delivery
+    rt.seen[mid] = now
+    try:
+        sent_at = int(msg.get("timestamp", now))
+    except (TypeError, ValueError):
+        sent_at = 0
+    if now - sent_at > MAX_MESSAGE_AGE:
+        _LOGGER.info("WhatsApp: dropped a message older than %s s", MAX_MESSAGE_AGE)
+        return
+
+    person = rt.senders.get(sender)
+    if person is None:
+        _LOGGER.warning("WhatsApp: message from a number that is not allowed - ignored")
+        hass.bus.async_fire(EVENT_MESSAGE, {"allowed": False, "type": mtype})
+        return
+    pstate = hass.states.get(person)
+    user_id = pstate.attributes.get("user_id") if pstate else None
+    if not user_id:
+        # never run the agent without a user: it would act with full (system) permissions
+        _LOGGER.warning("WhatsApp: %s has no linked Home Assistant user - message ignored", person)
+        return
+    rt.touch(sender, now)
+
+    if mtype == "text":
+        text = msg.get("text", {}).get("body", "").strip()
+    elif mtype == "button":
+        text = msg.get("button", {}).get("text", "").strip()
+    elif mtype == "interactive":
+        it = msg.get("interactive", {})
+        text = (it.get("button_reply") or it.get("list_reply") or {}).get("title", "").strip()
+    else:
+        await send_text(hass, rt, sender, t["text_only"], reply_to=mid)
+        return
+    if not text:
+        return
+
+    context = Context(user_id=user_id)
+    hass.bus.async_fire(EVENT_MESSAGE, {"person": person, "allowed": True, "type": mtype, "text": text}, context=context)
+
+    if text.lower() in RESET_WORDS:
+        rt.sessions.pop(sender, None)
+        await send_text(hass, rt, sender, t["new_chat"], reply_to=mid)
+        return
+
+    await mark_read_typing(hass, rt, mid)
+    conv_id, last = rt.sessions.get(sender, (None, 0))
+    if conv_id is None or now - last > 60 * int(rt.opt(CONF_SESSION_MINUTES, DEFAULT_SESSION_MINUTES)):
+        # Own (non-ULID) id: HA keeps it as is, so after a failure we can look into that exact turn.
+        conv_id = f"wa-{hashlib.sha256(sender.encode()).hexdigest()[:8]}-{int(now)}"
+    rt.sessions[sender] = (conv_id, time.time())
+    prompt = (t["prompt"] + " " + (rt.opt(CONF_EXTRA_PROMPT) or "")).strip()
+
+    async def run(agent: str | None, cid: str) -> tuple[bool, str]:
+        result = await conversation.async_converse(
+            hass, text, cid, context,
+            language=rt.opt(CONF_LANGUAGE, DEFAULT_LANGUAGE),
+            agent_id=agent,
+            extra_system_prompt=prompt,
+        )
+        sp = result.response.speech.get("plain", {}).get("speech", "") if result.response.speech else ""
+        return result.response.response_type != intent.IntentResponseType.ERROR, sp
+
+    def turn_results(cid: str) -> list[tuple[str, object]] | None:
+        """(tool_name, tool_result) of the non-read-only tools of the last turn; None if unknown."""
+        try:
+            from homeassistant.components.conversation.chat_log import DATA_CHAT_LOGS, ToolResultContent
+            log = (hass.data.get(DATA_CHAT_LOGS) or {}).get(cid)
+            if log is None:
+                return []
+            return [(c.tool_name, c.tool_result) for c in log.content[log.turn_start:]
+                    if isinstance(c, ToolResultContent) and not is_read_only(c.tool_name)]
+        except Exception:  # noqa: BLE001
+            _LOGGER.exception("WhatsApp: could not inspect the failed turn - not retrying")
+            return None
+
+    def actions_in_turn(cid: str) -> list[str]:
+        res = turn_results(cid)
+        return ["unknown"] if res is None else [name for name, _ in res]
+
+    primary = rt.opt(CONF_AGENT_ID) or None
+    fallback = rt.opt(CONF_FALLBACK_AGENT_ID) or None
+    if fallback and hass.states.get(fallback) is None:
+        fallback = None
+    res = await converse_with_fallback(run, actions_in_turn, primary, fallback, conv_id,
+                                       msg_busy=t["busy"], msg_acted=t["acted"],
+                                       before_attempt=lambda: mark_read_typing(hass, rt, mid))
+    speech = res["speech"]
+    if res["label"] == "acted":
+        summary = summarize_actions(turn_results(conv_id) or [], t)
+        if summary:
+            speech = summary
+    rt.sessions[sender] = (conv_id, time.time())
+    if res["label"] != "primary":
+        _LOGGER.warning("WhatsApp %s: primary agent failed (%s) -> %s via %s, tried %s, actions %s",
+                        person, (res["error"] or "")[:300], res["label"], res["agent"], res["tried"], res["actions"])
+        hass.bus.async_fire(EVENT_FALLBACK, {"person": person, "label": res["label"], "agent": res["agent"],
+                                             "error": (res["error"] or "")[:300], "actions": res["actions"]})
+    await send_text(hass, rt, sender, speech or t["done"])
+    _LOGGER.debug("WhatsApp %s: %r -> %r", person, text[:200], (speech or "")[:200])

@@ -1,0 +1,112 @@
+# WhatsApp Assist Bridge
+
+Chat with your Home Assistant voice assistant (Assist) over **WhatsApp**: ask questions about your home and control
+devices in plain language, from anywhere.
+
+- Uses the **official WhatsApp Cloud API** from Meta. No unofficial "linked device" bridges, no risk of the number being banned
+  for using an unofficial client, no paid third-party gateway in the middle.
+- Works with **any Home Assistant conversation agent**: Google Gemini, OpenAI, Anthropic Claude, Ollama or the built-in agent.
+- **Only the people you allow** can talk to it. Each person acts as their own Home Assistant user, so a non-admin user stays non-admin.
+- Every message from Meta is **verified with your app secret** (HMAC-SHA256 signature). Unsigned or forged requests are rejected.
+- Optional **backup agent**: if the main AI service is busy (for example HTTP 503), the bridge retries once and then asks the
+  backup agent. It never repeats an action that was already carried out.
+- **Alerts from automations** to WhatsApp (`whatsapp_assist.alert`), with automatic fallback to an approved message template
+  outside WhatsApp's 24-hour window.
+- English and Hebrew built in; other languages are easy to add.
+
+## What you need
+
+| Item | Notes |
+|---|---|
+| Home Assistant 2025.8 or newer | With a conversation agent set up (Settings > Voice assistants). Recommended: **Google Gemini** as the main agent and **Anthropic Claude** as the backup agent (both are suggested automatically in the setup form when installed). |
+| An external HTTPS URL for Home Assistant | Meta must reach your Home Assistant. Easiest: Home Assistant Cloud (Nabu Casa) remote access. |
+| A Meta (Facebook) account | Used to create a free Meta developer app and a business portfolio. |
+| A phone number for the bot | A number that is **not** registered in the WhatsApp or WhatsApp Business app (a new SIM is easiest). |
+| HACS | To install this integration. |
+
+Costs: replying to messages that people send to the bot is free within WhatsApp's customer-service window. Proactive
+alerts outside that window use a "utility" template, which Meta may charge for depending on your country. Your AI
+provider may charge for usage.
+
+## Installation
+
+1. In HACS: three-dot menu > **Custom repositories** > add `https://github.com/HomeMindIL/whatsapp-assist-bridge` as type **Integration**.
+2. Install **WhatsApp Assist Bridge** and restart Home Assistant.
+
+## Setup
+
+### 1. Meta app and WhatsApp number
+1. Go to <https://developers.facebook.com/apps> and create an app with the use case **Connect with customers through WhatsApp**.
+2. In **WhatsApp > API Setup**, add your bot phone number and verify it by SMS or call.
+3. Note the **Phone number ID** and the **WhatsApp Business Account ID**.
+4. Create a **permanent access token**: Business settings > Users > **System users** > add an admin system user >
+   assign your app and WhatsApp account > **Generate token** with the permissions `whatsapp_business_messaging` and
+   `whatsapp_business_management`. (The temporary token on the API Setup page expires after 24 hours.)
+5. In **App settings > Basic**, copy the **App secret**.
+
+### 2. Add the integration in Home Assistant
+Settings > Devices & services > **Add integration** > *WhatsApp Assist Bridge*, and fill in:
+- Phone number ID, access token and app secret from step 1.
+- Verify token: keep the random value that is filled in and copy it for step 3.
+- Allowed people, one per line: `0500000000=person.alex`. A leading 0 is treated as an Israeli number (972); for other countries use the international format, e.g. `+15551234567=person.alex`.
+  The person must be linked to a Home Assistant user (Settings > People).
+- Conversation agent and (optionally) a backup agent.
+
+### 3. Connect Meta's webhook
+In your Meta app: **WhatsApp > Configuration > Webhook > Edit**:
+- Callback URL: `https://<your external Home Assistant URL>/api/whatsapp_assist/webhook`
+- Verify token: the value from step 2. Click **Verify and save**.
+- Under **Webhook fields**, subscribe to `messages`.
+
+### 4. Register the number (one time)
+In Developer tools > Actions, run:
+- `whatsapp_assist.register_number` with a 6-digit PIN of your choice (this becomes the number's two-step verification PIN).
+- `whatsapp_assist.subscribe_app` with your WhatsApp Business Account ID.
+
+Then publish the Meta app (App mode: **Live**; Meta asks for a privacy policy URL). Send the bot a message from an allowed
+phone. Write `new chat` to start a fresh conversation.
+
+## Alerts from automations
+
+```yaml
+action: whatsapp_assist.alert
+data:
+  person: person.alex
+  title: Garage
+  message: The garage door has been open for 10 minutes.
+```
+
+Within 24 hours of the person's last message the alert is sent as normal text. Outside that window WhatsApp requires an
+approved template. Create one once (it takes Meta a few minutes to a day to approve):
+
+```yaml
+action: whatsapp_assist.create_template
+data:
+  waba_id: "YOUR_WABA_ID"
+  body: "Home update: {{1}}"
+  example: "The garage door is open"
+```
+
+Check its status with `whatsapp_assist.list_templates`.
+
+## Security notes
+
+- Only numbers on the allow-list are answered. Messages from other numbers are ignored and logged without the number.
+- A person without a linked Home Assistant user is ignored, so the agent never runs with system permissions.
+- Anything your conversation agent can control (the entities exposed to Assist) can be controlled from WhatsApp. Review
+  Settings > Voice assistants > **Expose** and do not expose locks, alarms or gates unless you really want that.
+- Message text passes through Meta (WhatsApp) and through your AI provider. Read their privacy terms.
+- Your credentials are stored only in Home Assistant's config entry storage.
+- Incoming message text is fired as the `whatsapp_assist_message` event, so it is kept in your Home Assistant database
+  like other events (exclude it in the recorder settings if you prefer).
+- Meta's WhatsApp Business terms do not allow general-purpose AI chatbots. The bridge tells the agent to answer only
+  about the home.
+
+## Events
+
+- `whatsapp_assist_message` for each incoming message (`person`, `text`, `allowed`).
+- `whatsapp_assist_agent_fallback` when the main agent failed and the retry or backup path was used.
+
+## License
+
+MIT

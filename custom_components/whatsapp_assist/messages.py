@@ -1,0 +1,56 @@
+"""User-facing texts. Add a language by adding a key to TEXTS (falls back to English)."""
+from __future__ import annotations
+
+TEXTS: dict[str, dict[str, str]] = {
+    "en": {
+        "prompt": (
+            "This message arrived over WhatsApp. Answer briefly, in plain text without markdown. "
+            "You are the assistant of this smart home only: device control, home status, history and schedules. "
+            "If asked about anything unrelated to the home, politely say you only answer about the home."
+        ),
+        "text_only": "For now I only understand text messages.",
+        "new_chat": "Started a new conversation.",
+        "done": "Done.",
+        "busy": "The AI service is busy right now and I could not answer. Please try again in a minute.",
+        "acted": (
+            "I started carrying out the request, but the AI service stopped before I finished answering. "
+            "Please check the home is the way you wanted before sending the same request again."
+        ),
+        "summary_head": "Done. Only the wording of the answer was interrupted:",
+        "action_done": "The action was carried out",
+        "verb_default": "Action",
+        "HassTurnOff": "Turned off", "HassTurnOn": "Turned on", "HassToggle": "Toggled",
+        "HassClimateSetTemperature": "Temperature set", "HassSetPosition": "Position set",
+        "HassMediaPause": "Paused", "HassMediaUnpause": "Resumed", "HassSetVolume": "Volume set",
+        "HassMediaNext": "Next track", "HassLightSet": "Light set",
+    },
+    "he": {
+        "prompt": (
+            "ההודעה הגיעה בוואטסאפ. ענה קצר, בטקסט פשוט בלי עיצוב, ובעברית. "
+            "אתה עוזר של הבית החכם בלבד: שליטה במכשירים, מצב הבית, היסטוריה ותזמונים. "
+            "אם שואלים על נושא שלא קשור לבית, אמור בנימוס שאתה עונה רק על הבית."
+        ),
+        "text_only": "כרגע אני מבין רק הודעות טקסט.",
+        "new_chat": "התחלנו שיחה חדשה.",
+        "done": "בוצע.",
+        "busy": "שירות הבינה המלאכותית עמוס כרגע ולא הצלחתי לענות. נסה שוב בעוד דקה.",
+        "acted": (
+            "התחלתי לבצע את הבקשה, אבל שירות הבינה המלאכותית נתקע לפני שסיימתי לענות. "
+            "כדאי לבדוק בבית שהמצב כמו שרצית, ולא לשלוח שוב את אותה בקשה לפני שבדקת."
+        ),
+        "summary_head": "בוצע. השירות נקטע רק בניסוח התשובה:",
+        "action_done": "הפעולה בוצעה",
+        "verb_default": "פעולה",
+        "HassTurnOff": "כיבוי", "HassTurnOn": "הפעלה", "HassToggle": "החלפת מצב",
+        "HassClimateSetTemperature": "שינוי טמפרטורה", "HassSetPosition": "שינוי מיקום",
+        "HassMediaPause": "השהיה", "HassMediaUnpause": "המשך ניגון", "HassSetVolume": "שינוי עוצמה",
+        "HassMediaNext": "שיר הבא", "HassLightSet": "שינוי תאורה",
+    },
+}
+
+RESET_WORDS = {"/new", "/reset", "new chat", "שיחה חדשה"}
+
+
+def texts(language: str | None) -> dict[str, str]:
+    base = (language or "en").split("-")[0].lower()
+    return {**TEXTS["en"], **TEXTS.get(base, {})}

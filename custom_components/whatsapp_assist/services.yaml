@@ -1,0 +1,81 @@
+send:
+  name: Send WhatsApp message
+  description: Free-text message to an allowed sender. Delivered only within 24 h of that person's last message (WhatsApp rule); proactive alerts need an approved template.
+  fields:
+    to:
+      required: true
+      example: "15551234567"
+      selector:
+        text:
+    message:
+      required: true
+      selector:
+        text:
+          multiline: true
+register_number:
+  name: Register the business number (one time)
+  description: Registers the phone number on the WhatsApp Cloud API with the 6-digit two-step verification PIN.
+  fields:
+    pin:
+      required: true
+      selector:
+        text:
+subscribe_app:
+  name: Subscribe the app to the WhatsApp Business Account (one time)
+  description: Needed so Meta delivers incoming-message webhooks for the real number.
+  fields:
+    waba_id:
+      required: true
+      selector:
+        text:
+alert:
+  name: Alert to a person
+  description: Free text if the person wrote to the bot in the last ~24 h, otherwise the approved alert template (see the README).
+  fields:
+    person:
+      required: true
+      example: person.alex
+      selector:
+        entity:
+          domain: person
+          multiple: true
+    title:
+      selector:
+        text:
+    message:
+      required: true
+      selector:
+        text:
+          multiline: true
+create_template:
+  name: Submit a message template to Meta (one time)
+  fields:
+    waba_id:
+      required: true
+      selector:
+        text:
+    body:
+      required: true
+      selector:
+        text:
+          multiline: true
+    name:
+      selector:
+        text:
+    language:
+      selector:
+        text:
+    category:
+      selector:
+        select:
+          options: [UTILITY, MARKETING]
+    example:
+      selector:
+        text:
+list_templates:
+  name: List message templates and their review status
+  fields:
+    waba_id:
+      required: true
+      selector:
+        text:
