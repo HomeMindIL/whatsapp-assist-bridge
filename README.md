@@ -11,8 +11,12 @@ devices in plain language, from anywhere.
 - Built-in **retry**: if the AI service is busy (for example HTTP 503 "high demand"), the bridge waits a moment and tries again.
   Optionally it can then ask a **backup agent** (for example a second Gemini agent with a different model, same free API key).
   It never repeats an action that was already carried out, and never sends raw error text to the user.
-- **Alerts from automations** to WhatsApp (`whatsapp_assist.alert`), with automatic fallback to an approved message template
-  outside WhatsApp's 24-hour window.
+- **Alerts with nothing extra to set up**: every notification your automations already send to a person's Home Assistant
+  phone app also arrives on WhatsApp, **buttons included** (tapping a WhatsApp button works like tapping it on the phone).
+  Each allowed person is also a notification target (`notify.whatsapp_<name>`) you can pick in the automation editor.
+  Outside WhatsApp's 24-hour window alerts use a message template that the integration creates for you.
+- The **one-time Meta steps** (registering the number, connecting the app to your WhatsApp account, the alert template)
+  are done by the setup form.
 - English and Hebrew built in; other languages are easy to add.
 
 ## What you need
@@ -47,12 +51,18 @@ provider may charge for usage.
 
 ### 2. Add the integration in Home Assistant
 Settings > Devices & services > **Add integration** > *WhatsApp Assist Bridge*, and fill in:
-- Phone number ID, access token and app secret from step 1.
+- Phone number ID, WhatsApp Business Account ID, access token and app secret from step 1.
+- Two-step verification PIN (optional): 6 digits. Registers the number for the bot. If the number has no PIN yet, choose
+  any 6 digits and keep them. Leave it empty if the number is already registered. It is used once and not stored.
 - Verify token: keep the random value that is filled in and copy it for step 3.
 - Allowed people, one per line: `0500000000=person.alex`. A leading 0 is treated as an Israeli number (972); for other countries use the international format, e.g. `+15551234567=person.alex`.
   The person must be linked to a Home Assistant user (Settings > People).
 - Conversation agent (your Gemini agent) and, optionally, a backup agent. A simple free backup: in the Google Gemini integration
   add a second conversation agent with a different (lighter) model and pick it here.
+- **Also send phone notifications to WhatsApp** (on by default). See *Alerts* below.
+
+When you submit, the integration registers the number (if you gave a PIN), connects your Meta app to the WhatsApp Business
+Account, and submits the alert template for Meta's review.
 
 ### 3. Connect Meta's webhook
 In your Meta app: **WhatsApp > Configuration > Webhook > Edit**:
@@ -60,15 +70,24 @@ In your Meta app: **WhatsApp > Configuration > Webhook > Edit**:
 - Verify token: the value from step 2. Click **Verify and save**.
 - Under **Webhook fields**, subscribe to `messages`.
 
-### 4. Register the number (one time)
-In Developer tools > Actions, run:
-- `whatsapp_assist.register_number` with a 6-digit PIN of your choice (this becomes the number's two-step verification PIN).
-- `whatsapp_assist.subscribe_app` with your WhatsApp Business Account ID.
+### 4. Publish the Meta app
+Publish the Meta app (Meta asks for a privacy policy URL and a category). Until it is published Meta delivers only
+dashboard test messages. Then send the bot a message from an allowed phone. Write `new chat` to start a fresh conversation.
 
-Then publish the Meta app (App mode: **Live**; Meta asks for a privacy policy URL). Send the bot a message from an allowed
-phone. Write `new chat` to start a fresh conversation.
+## Alerts
 
-## Alerts from automations
+Nothing to set up:
+
+- **Phone notifications are copied.** With *Also send phone notifications to WhatsApp* on, every `notify.mobile_app_*`
+  notification sent to an allowed person's phone also goes to that person on WhatsApp. The phone is matched to the person
+  through its device tracker (Settings > People). Phone-app commands (`clear_notification`, `command_*` ...) are skipped,
+  and the same text is not sent twice within a minute.
+- **Buttons work.** Actionable notification buttons become WhatsApp reply buttons (up to 3). Tapping one fires the same
+  `mobile_app_notification_action` event as tapping it on the phone, so automations that wait for that button keep working.
+  Only buttons sent to that person in the last 24 hours (and since Home Assistant last started) are accepted.
+- **Notification targets.** Each allowed person is a notification entity, for example `notify.whatsapp_alex`: in the
+  automation editor choose *Notifications > Send a notification message* and pick it.
+- For YAML users there is also an action:
 
 ```yaml
 action: whatsapp_assist.alert
@@ -78,18 +97,12 @@ data:
   message: The garage door has been open for 10 minutes.
 ```
 
-Within 24 hours of the person's last message the alert is sent as normal text. Outside that window WhatsApp requires an
-approved template. Create one once (it takes Meta a few minutes to a day to approve):
+Within 24 hours of the person's last message an alert is sent as a normal message (with buttons). Outside that window
+WhatsApp requires an approved template: the integration creates one named `home_alert` when it starts, and Meta reviews it
+(minutes to a day). Template messages need a payment method in your Meta business account and may be charged; buttons are
+not included in them. `whatsapp_assist.list_templates` shows the template's status.
 
-```yaml
-action: whatsapp_assist.create_template
-data:
-  waba_id: "YOUR_WABA_ID"
-  body: "Home update: {{1}}"
-  example: "The garage door is open"
-```
-
-Check its status with `whatsapp_assist.list_templates`.
+The one-time actions `register_number`, `subscribe_app` and `create_template` are still available for advanced use.
 
 ## Security notes
 

@@ -12,7 +12,15 @@
           "senders": "Allowed people, one per line: number=person (e.g. 15551234567=person.alex)",
           "agent_id": "Conversation agent (empty = Home Assistant default)",
           "fallback_agent_id": "Backup agent if the first one fails (optional)",
-          "language": "Language"
+          "language": "Language",
+          "waba_id": "WhatsApp Business Account ID",
+          "pin": "Two-step verification PIN (6 digits, optional)",
+          "mirror_phone": "Also send phone notifications to WhatsApp"
+        },
+        "data_description": {
+          "waba_id": "Shown next to the phone number ID in WhatsApp > API Setup. Used to connect the app to your WhatsApp account and to create the alert template.",
+          "pin": "Registers the number for the bot. If the number has no PIN yet, choose any 6 digits and keep them. Leave empty if the number is already registered. It is used once and not stored.",
+          "mirror_phone": "Every notification your automations send to a person's Home Assistant phone app also arrives on WhatsApp, buttons included. Outside WhatsApp's 24-hour window it is sent with the alert template, which Meta may charge for."
         }
       }
     },
@@ -20,7 +28,10 @@
       "auth": "Meta rejected the phone number ID or the access token",
       "cannot_connect": "Could not reach graph.facebook.com",
       "senders": "Write one person per line as number=person.entity_id (e.g. 0500000000=person.dana)",
-      "verify_token": "Use at least 16 characters"
+      "verify_token": "Use at least 16 characters",
+      "digits": "Digits only (the PIN: exactly 6 digits)",
+      "register_failed": "Meta did not accept the PIN. Check the 6 digits, or leave the field empty if the number is already registered.",
+      "subscribe_failed": "Meta did not accept the WhatsApp Business Account ID, or the token has no access to that account."
     },
     "abort": {
       "already_configured": "This WhatsApp number is already set up",
@@ -43,7 +54,15 @@
           "extra_prompt": "Extra instructions for the agent in WhatsApp (optional)",
           "template_name": "Alert template name",
           "template_language": "Alert template language code (empty = language above)",
-          "graph_version": "Graph API version"
+          "graph_version": "Graph API version",
+          "waba_id": "WhatsApp Business Account ID",
+          "pin": "Two-step verification PIN (6 digits, optional)",
+          "mirror_phone": "Also send phone notifications to WhatsApp"
+        },
+        "data_description": {
+          "waba_id": "Shown next to the phone number ID in WhatsApp > API Setup. Used to connect the app to your WhatsApp account and to create the alert template.",
+          "pin": "Registers the number for the bot. If the number has no PIN yet, choose any 6 digits and keep them. Leave empty if the number is already registered. It is used once and not stored.",
+          "mirror_phone": "Every notification your automations send to a person's Home Assistant phone app also arrives on WhatsApp, buttons included. Outside WhatsApp's 24-hour window it is sent with the alert template, which Meta may charge for."
         }
       }
     },
@@ -51,7 +70,10 @@
       "auth": "Meta rejected the phone number ID or the access token",
       "cannot_connect": "Could not reach graph.facebook.com",
       "senders": "Write one person per line as number=person.entity_id (e.g. 0500000000=person.dana)",
-      "verify_token": "Use at least 16 characters"
+      "verify_token": "Use at least 16 characters",
+      "digits": "Digits only (the PIN: exactly 6 digits)",
+      "register_failed": "Meta did not accept the PIN. Check the 6 digits, or leave the field empty if the number is already registered.",
+      "subscribe_failed": "Meta did not accept the WhatsApp Business Account ID, or the token has no access to that account."
     }
   }
 }

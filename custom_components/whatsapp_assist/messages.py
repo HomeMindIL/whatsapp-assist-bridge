@@ -23,6 +23,12 @@ TEXTS: dict[str, dict[str, str]] = {
         "HassClimateSetTemperature": "Temperature set", "HassSetPosition": "Position set",
         "HassMediaPause": "Paused", "HassMediaUnpause": "Resumed", "HassSetVolume": "Volume set",
         "HassMediaNext": "Next track", "HassLightSet": "Light set",
+        "buttons_in_app": "(The answer buttons are in the Home Assistant app.)",
+        "buttons_more": "More options in the Home Assistant app.",
+        "chosen": "✅ Sent: {title}",
+        "button_expired": "This button is no longer active.",
+        "template_body": "Update from home:\n{{1}}\n\nAutomatic message from your smart home.",
+        "template_example": "The front door has been open for 10 minutes.",
     },
     "he": {
         "prompt": (
@@ -45,6 +51,12 @@ TEXTS: dict[str, dict[str, str]] = {
         "HassClimateSetTemperature": "שינוי טמפרטורה", "HassSetPosition": "שינוי מיקום",
         "HassMediaPause": "השהיה", "HassMediaUnpause": "המשך ניגון", "HassSetVolume": "שינוי עוצמה",
         "HassMediaNext": "שיר הבא", "HassLightSet": "שינוי תאורה",
+        "buttons_in_app": "(כפתורי התשובה נמצאים באפליקציית הום אסיסטנט.)",
+        "buttons_more": "אפשרויות נוספות באפליקציה.",
+        "chosen": "✅ נשלח: {title}",
+        "button_expired": "הכפתור הזה כבר לא פעיל.",
+        "template_body": "עדכון מהבית:\n{{1}}\n\nהודעה אוטומטית מהבית החכם.",
+        "template_example": "דלת הכניסה פתוחה כבר 10 דקות.",
     },
 }
 

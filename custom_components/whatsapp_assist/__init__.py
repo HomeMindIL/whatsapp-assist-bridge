@@ -21,25 +21,30 @@ import voluptuous as vol
 from homeassistant.components import conversation
 from homeassistant.components.http import HomeAssistantView
 from homeassistant.config_entries import ConfigEntry
-from homeassistant.core import Context, HomeAssistant, ServiceCall, SupportsResponse
+from homeassistant.const import EVENT_CALL_SERVICE, Platform
+from homeassistant.core import Context, Event, HomeAssistant, ServiceCall, SupportsResponse, callback
 from homeassistant.exceptions import HomeAssistantError
-from homeassistant.helpers import intent
+from homeassistant.helpers import entity_registry as er, intent
 from homeassistant.helpers.aiohttp_client import async_get_clientsession
 from homeassistant.helpers.service import async_register_admin_service
 import homeassistant.helpers.config_validation as cv
 from homeassistant.helpers.storage import Store
+from homeassistant.util import slugify
 
+from . import api
 from .const import (
-    CONF_ACCESS_TOKEN, CONF_AGENT_ID, CONF_APP_SECRET, CONF_EXTRA_PROMPT, CONF_FALLBACK_AGENT_ID,
-    CONF_GRAPH_VERSION, CONF_LANGUAGE, CONF_PHONE_NUMBER_ID, CONF_SENDERS, CONF_SESSION_MINUTES,
-    CONF_TEMPLATE_LANGUAGE, CONF_TEMPLATE_NAME, CONF_VERIFY_TOKEN, DEFAULT_GRAPH_VERSION, DEFAULT_LANGUAGE,
-    DEFAULT_COUNTRY_CODE, DEFAULT_SESSION_MINUTES, DEFAULT_TEMPLATE_NAME, DOMAIN, EVENT_FALLBACK, EVENT_MESSAGE, MAX_MESSAGE_AGE,
-    MAX_TEXT, WEBHOOK_PATH, WINDOW_SECONDS,
+    ACTION_ID_PREFIX, CONF_ACCESS_TOKEN, CONF_AGENT_ID, CONF_APP_SECRET, CONF_EXTRA_PROMPT, CONF_FALLBACK_AGENT_ID,
+    CONF_GRAPH_VERSION, CONF_LANGUAGE, CONF_MIRROR_PHONE, CONF_PHONE_NUMBER_ID, CONF_SENDERS, CONF_SESSION_MINUTES,
+    CONF_TEMPLATE_LANGUAGE, CONF_TEMPLATE_NAME, CONF_VERIFY_TOKEN, CONF_WABA_ID, DEFAULT_GRAPH_VERSION, DEFAULT_LANGUAGE,
+    DEFAULT_COUNTRY_CODE, DEFAULT_MIRROR_PHONE, DEFAULT_SESSION_MINUTES, DEFAULT_TEMPLATE_NAME, DOMAIN, EVENT_FALLBACK,
+    EVENT_MESSAGE, EVENT_PHONE_ACTION, MAX_BUTTONS, MAX_MESSAGE_AGE, MAX_TEXT, MIRROR_DEDUP_SECONDS, MIRROR_SKIP,
+    WEBHOOK_PATH, WINDOW_SECONDS,
 )
 from .fallback import converse_with_fallback, is_read_only, summarize_actions
 from .messages import RESET_WORDS, texts
 
 _LOGGER = logging.getLogger(__name__)
+PLATFORMS = [Platform.NOTIFY]
 
 
 def normalize_number(raw: str, country_code: str = DEFAULT_COUNTRY_CODE) -> str | None:
@@ -85,6 +90,9 @@ class Runtime:
     sessions: dict[str, tuple[str, float]] = field(default_factory=dict)  # wa_id -> (conversation_id, last)
     last_inbound: dict[str, float] = field(default_factory=dict)  # wa_id -> time (24 h service window)
     store: Store | None = None  # persists last_inbound across restarts
+    # WhatsApp reply-button id -> (wa_id, phone action id, button title, time sent)
+    buttons: dict[str, tuple[str, str, str, float]] = field(default_factory=dict)
+    recent: dict[tuple[str, str], float] = field(default_factory=dict)  # (wa_id, text) -> time (phone-copy dedup)
 
     def touch(self, wa_id: str, when: float) -> None:
         self.last_inbound[wa_id] = when
@@ -119,6 +127,11 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
             _LOGGER.warning("%s has no linked Home Assistant user - messages from that number will be ignored", person)
 
     _register_services(hass)
+    await hass.config_entries.async_forward_entry_setups(entry, PLATFORMS)
+    if rt.opt(CONF_MIRROR_PHONE, DEFAULT_MIRROR_PHONE):
+        entry.async_on_unload(hass.bus.async_listen(EVENT_CALL_SERVICE, _phone_copy_listener(hass), _is_phone_notify))
+    if rt.opt(CONF_WABA_ID):
+        entry.async_create_background_task(hass, _ensure_template(hass, rt), f"{DOMAIN}_template")
     entry.async_on_unload(entry.add_update_listener(_reload))
     _LOGGER.info("WhatsApp Assist Bridge ready: %d allowed sender(s), webhook %s", len(rt.senders), WEBHOOK_PATH)
     return True
@@ -213,6 +226,8 @@ async def _reload(hass: HomeAssistant, entry: ConfigEntry) -> None:
 
 
 async def async_unload_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
+    if not await hass.config_entries.async_unload_platforms(entry, PLATFORMS):
+        return False
     data = hass.data.get(DOMAIN, {})
     rt = data.get("rt")
     if rt is not None and rt.entry.entry_id == entry.entry_id:
@@ -227,14 +242,22 @@ async def async_unload_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
 
 async def graph_call(hass: HomeAssistant, rt: Runtime, method: str, path: str,
                      payload: dict | None = None, params: dict | None = None) -> dict:
-    url = f"https://graph.facebook.com/{rt.opt(CONF_GRAPH_VERSION, DEFAULT_GRAPH_VERSION)}/{path}"
-    headers = {"Authorization": f"Bearer {rt.opt(CONF_ACCESS_TOKEN)}"}
-    session = async_get_clientsession(hass)
-    async with session.request(method, url, json=payload, params=params, headers=headers, timeout=30) as r:
-        body = await r.text()
-        if r.status >= 400:
-            raise HomeAssistantError(f"WhatsApp API error {r.status}: {body[:400]}")
-        return json.loads(body or "{}")
+    return await api.graph(async_get_clientsession(hass), rt.opt(CONF_GRAPH_VERSION, DEFAULT_GRAPH_VERSION),
+                           rt.opt(CONF_ACCESS_TOKEN), method, path, payload, params)
+
+
+async def _ensure_template(hass: HomeAssistant, rt: Runtime) -> None:
+    """Create the alert template once, if it does not exist yet (Meta reviews it; minutes to a day)."""
+    t = rt.t
+    try:
+        result = await api.ensure_template(
+            async_get_clientsession(hass), rt.opt(CONF_GRAPH_VERSION, DEFAULT_GRAPH_VERSION), rt.opt(CONF_ACCESS_TOKEN),
+            rt.opt(CONF_WABA_ID), rt.opt(CONF_TEMPLATE_NAME, DEFAULT_TEMPLATE_NAME),
+            api.template_language(rt.opt(CONF_TEMPLATE_LANGUAGE) or rt.opt(CONF_LANGUAGE, DEFAULT_LANGUAGE)),
+            t["template_body"], t["template_example"])
+        _LOGGER.info("WhatsApp alert template: %s", result)
+    except Exception as err:  # noqa: BLE001 - alerts inside the 24 h window still work without it
+        _LOGGER.warning("WhatsApp alert template could not be checked or created: %s", err)
 
 
 async def graph_post(hass: HomeAssistant, rt: Runtime, payload: dict) -> dict:
@@ -268,22 +291,108 @@ def _one_line(text: str, limit: int = 900) -> str:
     return t[:limit]
 
 
-async def send_alert(hass: HomeAssistant, rt: Runtime, to: str, title: str, message: str) -> str:
-    """Returns 'text' or 'template'. Text when the person wrote in the last ~24 h (free-form allowed)."""
+async def send_alert(hass: HomeAssistant, rt: Runtime, to: str, title: str, message: str,
+                     buttons: list[tuple[str, str]] | None = None) -> str:
+    """Returns 'text', 'buttons' or 'template'. Free-form when the person wrote in the last ~24 h.
+
+    buttons = [(phone action id, button title)] from a phone notification: inside the window they become
+    WhatsApp reply buttons; a tap fires the same event as tapping the button on the phone.
+    """
+    buttons = buttons or []
     if rt.in_window(to):
         text = f"*{title}*\n{message}" if title else message
         try:
+            if buttons:
+                await send_buttons(hass, rt, to, text, buttons)
+                return "buttons"
             await send_text(hass, rt, to, text)
             return "text"
         except HomeAssistantError as err:
             if "131047" not in str(err):  # 131047 = outside the 24 h window -> fall back to the template
                 raise
+    if buttons:
+        message = f"{message} {rt.t['buttons_in_app']}"
     param = _one_line(f"{title} – {message}" if title else message) or "…"
     lang = rt.opt(CONF_TEMPLATE_LANGUAGE) or rt.opt(CONF_LANGUAGE, DEFAULT_LANGUAGE)
     await graph_post(hass, rt, {"to": to, "type": "template", "template": {
         "name": rt.opt(CONF_TEMPLATE_NAME, DEFAULT_TEMPLATE_NAME), "language": {"code": lang},
         "components": [{"type": "body", "parameters": [{"type": "text", "text": param}]}]}})
     return "template"
+
+
+async def send_buttons(hass: HomeAssistant, rt: Runtime, to: str, text: str,
+                       buttons: list[tuple[str, str]]) -> None:
+    """Interactive message with up to 3 reply buttons (free-form: only inside the 24 h window)."""
+    now = time.time()
+    rt.buttons = {k: v for k, v in rt.buttons.items() if now - v[3] < WINDOW_SECONDS}
+    shown = buttons[:MAX_BUTTONS]
+    if len(buttons) > MAX_BUTTONS:
+        text = f"{text}\n\n{rt.t['buttons_more']}"
+    reply = []
+    for action, title in shown:
+        bid = f"{ACTION_ID_PREFIX}{hashlib.sha256(f'{to}|{action}|{now}'.encode()).hexdigest()[:16]}"
+        rt.buttons[bid] = (to, action, title, now)
+        reply.append({"type": "reply", "reply": {"id": bid, "title": (title or action)[:20]}})
+    await graph_post(hass, rt, {"recipient_type": "individual", "to": to, "type": "interactive", "interactive": {
+        "type": "button", "body": {"text": text[:1024]}, "action": {"buttons": reply}}})
+
+
+# ---------------------------------------------------------------- phone notifications -> WhatsApp
+
+
+@callback
+def _is_phone_notify(event_data) -> bool:
+    return event_data.get("domain") == "notify" and str(event_data.get("service", "")).startswith("mobile_app_")
+
+
+def phone_services_by_person(hass: HomeAssistant) -> dict[str, str]:
+    """notify service name ('mobile_app_dana_phone') -> person entity, via the phone's device tracker."""
+    tracker_person: dict[str, str] = {}
+    for st in hass.states.async_all("person"):
+        for tracker in st.attributes.get("device_trackers") or []:
+            tracker_person[tracker] = st.entity_id
+    ent_reg = er.async_get(hass)
+    out: dict[str, str] = {}
+    for ce in hass.config_entries.async_entries("mobile_app"):
+        name = ce.data.get("device_name")
+        if not name:
+            continue
+        for ent in er.async_entries_for_config_entry(ent_reg, ce.entry_id):
+            if ent.domain == "device_tracker" and ent.entity_id in tracker_person:
+                out[f"mobile_app_{slugify(name)}"] = tracker_person[ent.entity_id]
+    return out
+
+
+def _phone_copy_listener(hass: HomeAssistant):
+    async def handle(event: Event) -> None:
+        rt = hass.data.get(DOMAIN, {}).get("rt")
+        if rt is None:
+            return
+        data = event.data.get("service_data") or {}
+        message = str(data.get("message") or "").strip()
+        if not message or message in MIRROR_SKIP or message.startswith("command_"):
+            return
+        person = phone_services_by_person(hass).get(event.data.get("service", ""))
+        to = {p: n for n, p in rt.senders.items()}.get(person) if person else None
+        if not to:
+            return  # that phone belongs to nobody on the allowed list
+        title = str(data.get("title") or "").strip()
+        now = time.time()
+        rt.recent = {k: v for k, v in rt.recent.items() if now - v < MIRROR_DEDUP_SECONDS}
+        key = (to, f"{title}|{message}")
+        if key in rt.recent:
+            return
+        rt.recent[key] = now
+        actions = (data.get("data") or {}).get("actions") or []
+        buttons = [(str(a.get("action")), str(a.get("title") or a.get("action")))
+                   for a in actions if isinstance(a, dict) and a.get("action")
+                   and str(a.get("action")).upper() not in ("URI", "REPLY") and not a.get("behavior")]
+        try:
+            how = await send_alert(hass, rt, to, title, message, buttons)
+            _LOGGER.debug("WhatsApp: phone notification copied to %s as %s", person, how)
+        except Exception as err:  # noqa: BLE001 - the phone got it anyway
+            _LOGGER.warning("WhatsApp: could not copy a phone notification to %s: %s", person, err)
+    return handle
 
 
 async def mark_read_typing(hass: HomeAssistant, rt: Runtime, message_id: str) -> None:
@@ -392,6 +501,10 @@ async def handle_message(hass: HomeAssistant, rt: Runtime, msg: dict) -> None:
         text = msg.get("button", {}).get("text", "").strip()
     elif mtype == "interactive":
         it = msg.get("interactive", {})
+        bid = str((it.get("button_reply") or {}).get("id", ""))
+        if bid.startswith(ACTION_ID_PREFIX):
+            await _phone_button(hass, rt, sender, user_id, bid, mid)
+            return
         text = (it.get("button_reply") or it.get("list_reply") or {}).get("title", "").strip()
     else:
         await send_text(hass, rt, sender, t["text_only"], reply_to=mid)
@@ -462,3 +575,17 @@ async def handle_message(hass: HomeAssistant, rt: Runtime, msg: dict) -> None:
                                              "error": (res["error"] or "")[:300], "actions": res["actions"]})
     await send_text(hass, rt, sender, speech or t["done"])
     _LOGGER.debug("WhatsApp %s: %r -> %r", person, text[:200], (speech or "")[:200])
+
+
+async def _phone_button(hass: HomeAssistant, rt: Runtime, sender: str, user_id: str, bid: str, mid: str) -> None:
+    """A WhatsApp reply button that stands for a phone-notification action: fire the same event the phone app fires.
+
+    Only buttons this integration sent to this very person in the last ~24 h are accepted.
+    """
+    known = rt.buttons.get(bid)
+    if not known or known[0] != sender or time.time() - known[3] > WINDOW_SECONDS:
+        await send_text(hass, rt, sender, rt.t["button_expired"], reply_to=mid)
+        return
+    _, action, title, _ = known
+    hass.bus.async_fire(EVENT_PHONE_ACTION, {"action": action, "source": DOMAIN}, context=Context(user_id=user_id))
+    await send_text(hass, rt, sender, rt.t["chosen"].format(title=title), reply_to=mid)

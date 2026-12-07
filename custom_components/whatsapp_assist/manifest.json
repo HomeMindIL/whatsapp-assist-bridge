@@ -1,6 +1,9 @@
 {
   "domain": "whatsapp_assist",
   "name": "WhatsApp Assist Bridge",
+  "after_dependencies": [
+    "mobile_app"
+  ],
   "codeowners": [
     "@HomeMindIL"
   ],
@@ -8,7 +11,8 @@
   "dependencies": [
     "http",
     "conversation",
-    "person"
+    "person",
+    "notify"
   ],
   "documentation": "https://github.com/HomeMindIL/whatsapp-assist-bridge",
   "integration_type": "service",
@@ -16,5 +20,5 @@
   "issue_tracker": "https://github.com/HomeMindIL/whatsapp-assist-bridge/issues",
   "requirements": [],
   "single_config_entry": true,
-  "version": "1.0.2"
+  "version": "1.1.0"
 }
