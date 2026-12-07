@@ -20,7 +20,7 @@ devices in plain language, from anywhere.
 | Item | Notes |
 |---|---|
 | Home Assistant 2025.8 or newer | With a conversation agent set up (Settings > Voice assistants). Recommended: **Google Gemini** (a free API key from Google AI Studio is enough); it is suggested automatically in the setup form. |
-| An external HTTPS URL for Home Assistant | Meta must reach your Home Assistant. Easiest: Home Assistant Cloud (Nabu Casa) remote access. |
+| A public HTTPS URL for Home Assistant | Meta's servers must reach your Home Assistant from the internet. Any of these works: **Home Assistant Cloud (Nabu Casa)** remote access (paid, one click, supports the Home Assistant project), **Tailscale Funnel** (free; note that plain Tailscale is private to your own devices and Meta cannot reach it, so Funnel must be on), or your own reverse proxy / Cloudflare Tunnel. |
 | A Meta (Facebook) account | Used to create a free Meta developer app and a business portfolio. |
 | A phone number for the bot | A number that is **not** registered in the WhatsApp or WhatsApp Business app (a new SIM is easiest). |
 | HACS | To install this integration. |
