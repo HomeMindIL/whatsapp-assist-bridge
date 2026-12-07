@@ -23,7 +23,8 @@
       "verify_token": "Use at least 16 characters"
     },
     "abort": {
-      "already_configured": "This WhatsApp number is already set up"
+      "already_configured": "This WhatsApp number is already set up",
+      "single_instance_allowed": "WhatsApp Assist Bridge is already set up. Add more people in its options (Configure)."
     }
   },
   "options": {

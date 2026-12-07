@@ -23,7 +23,8 @@
       "verify_token": "לפחות 16 תווים"
     },
     "abort": {
-      "already_configured": "המספר הזה כבר מוגדר"
+      "already_configured": "המספר הזה כבר מוגדר",
+      "single_instance_allowed": "הבוט כבר מוגדר. מוסיפים אנשים דרך ההגדרות של האינטגרציה (Configure)."
     }
   },
   "options": {

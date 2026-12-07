@@ -118,17 +118,27 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
         if st is None or not st.attributes.get("user_id"):
             _LOGGER.warning("%s has no linked Home Assistant user - messages from that number will be ignored", person)
 
-    async def graph(method: str, path: str, payload: dict | None = None, params: dict | None = None) -> dict:
-        url = f"https://graph.facebook.com/{rt.opt(CONF_GRAPH_VERSION, DEFAULT_GRAPH_VERSION)}/{path}"
-        headers = {"Authorization": f"Bearer {rt.opt(CONF_ACCESS_TOKEN)}"}
-        session = async_get_clientsession(hass)
-        async with session.request(method, url, json=payload, params=params, headers=headers, timeout=30) as r:
-            body = await r.text()
-            if r.status >= 400:
-                raise HomeAssistantError(f"WhatsApp API error {r.status}: {body[:400]}")
-            return json.loads(body or "{}")
+    _register_services(hass)
+    entry.async_on_unload(entry.add_update_listener(_reload))
+    _LOGGER.info("WhatsApp Assist Bridge ready: %d allowed sender(s), webhook %s", len(rt.senders), WEBHOOK_PATH)
+    return True
 
+
+def _current_rt(hass: HomeAssistant) -> Runtime:
+    """The runtime of the entry that is set up right now.
+
+    Services are registered once and outlive reloads (options changed, entry removed and added again),
+    so they must never keep a reference to an old runtime: look it up on every call.
+    """
+    rt = hass.data.get(DOMAIN, {}).get("rt")
+    if rt is None:
+        raise HomeAssistantError("WhatsApp Assist Bridge is not set up")
+    return rt
+
+
+def _register_services(hass: HomeAssistant) -> None:
     async def send_service(call: ServiceCall):
+        rt = _current_rt(hass)
         to = normalize_number(call.data["to"])
         if to not in rt.senders:
             raise HomeAssistantError("That number is not in the allowed senders list")
@@ -137,6 +147,7 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
 
     async def alert_service(call: ServiceCall):
         """Alert to a person: free text inside the 24 h window, else the approved template."""
+        rt = _current_rt(hass)
         targets = call.data.get("person") or []
         if isinstance(targets, str):
             targets = [targets]
@@ -153,27 +164,29 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
 
     async def register_service(call: ServiceCall):
         """One-time: register the business number on the Cloud API with its 6-digit two-step PIN."""
-        return await graph("POST", f"{rt.opt(CONF_PHONE_NUMBER_ID)}/register",
-                           {"messaging_product": "whatsapp", "pin": str(call.data["pin"])})
+        rt = _current_rt(hass)
+        return await graph_call(hass, rt, "POST", f"{rt.opt(CONF_PHONE_NUMBER_ID)}/register",
+                                {"messaging_product": "whatsapp", "pin": str(call.data["pin"])})
 
     async def subscribe_service(call: ServiceCall):
         """One-time: subscribe the Meta app to the WhatsApp Business Account so webhooks are delivered."""
-        return await graph("POST", f"{call.data['waba_id']}/subscribed_apps", {})
+        return await graph_call(hass, _current_rt(hass), "POST", f"{call.data['waba_id']}/subscribed_apps", {})
 
     async def create_template_service(call: ServiceCall):
         """Submit an alert message template for Meta's review (one-time)."""
+        rt = _current_rt(hass)
         body = call.data["body"]
         comp = {"type": "BODY", "text": body}
         if "{{1}}" in body:
             comp["example"] = {"body_text": [[call.data.get("example") or "Test"]]}
-        return await graph("POST", f"{call.data['waba_id']}/message_templates", {
+        return await graph_call(hass, rt, "POST", f"{call.data['waba_id']}/message_templates", {
             "name": call.data.get("name", rt.opt(CONF_TEMPLATE_NAME, DEFAULT_TEMPLATE_NAME)),
             "language": call.data.get("language", rt.opt(CONF_TEMPLATE_LANGUAGE) or rt.opt(CONF_LANGUAGE, DEFAULT_LANGUAGE)),
             "category": call.data.get("category", "UTILITY"), "components": [comp]})
 
     async def list_templates_service(call: ServiceCall):
-        return await graph("GET", f"{call.data['waba_id']}/message_templates",
-                           params={"fields": "name,status,category,language,rejected_reason", "limit": 50})
+        return await graph_call(hass, _current_rt(hass), "GET", f"{call.data['waba_id']}/message_templates",
+                                params={"fields": "name,status,category,language,rejected_reason", "limit": 50})
 
     waba = vol.Match(r"^\d+$")
     services = (
@@ -194,21 +207,34 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
         if not hass.services.has_service(DOMAIN, name):
             async_register_admin_service(hass, DOMAIN, name, fn, schema, SupportsResponse.OPTIONAL)
 
-    entry.async_on_unload(entry.add_update_listener(_reload))
-    _LOGGER.info("WhatsApp Assist Bridge ready: %d allowed sender(s), webhook %s", len(rt.senders), WEBHOOK_PATH)
-    return True
-
 
 async def _reload(hass: HomeAssistant, entry: ConfigEntry) -> None:
     await hass.config_entries.async_reload(entry.entry_id)
 
 
 async def async_unload_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
-    hass.data.get(DOMAIN, {}).pop("rt", None)  # the view stays registered and answers 503 until set up again
+    data = hass.data.get(DOMAIN, {})
+    rt = data.get("rt")
+    if rt is not None and rt.entry.entry_id == entry.entry_id:
+        if rt.store:
+            await rt.store.async_save({"last_inbound": rt.last_inbound})  # keep the 24 h window across the reload
+        data.pop("rt", None)  # the view stays registered and answers 503 until set up again
     return True
 
 
 # ---------------------------------------------------------------- Graph API
+
+
+async def graph_call(hass: HomeAssistant, rt: Runtime, method: str, path: str,
+                     payload: dict | None = None, params: dict | None = None) -> dict:
+    url = f"https://graph.facebook.com/{rt.opt(CONF_GRAPH_VERSION, DEFAULT_GRAPH_VERSION)}/{path}"
+    headers = {"Authorization": f"Bearer {rt.opt(CONF_ACCESS_TOKEN)}"}
+    session = async_get_clientsession(hass)
+    async with session.request(method, url, json=payload, params=params, headers=headers, timeout=30) as r:
+        body = await r.text()
+        if r.status >= 400:
+            raise HomeAssistantError(f"WhatsApp API error {r.status}: {body[:400]}")
+        return json.loads(body or "{}")
 
 
 async def graph_post(hass: HomeAssistant, rt: Runtime, payload: dict) -> dict:

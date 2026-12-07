@@ -15,5 +15,6 @@
   "iot_class": "cloud_push",
   "issue_tracker": "https://github.com/HomeMindIL/whatsapp-assist-bridge/issues",
   "requirements": [],
-  "version": "1.0.1"
+  "single_config_entry": true,
+  "version": "1.0.2"
 }
