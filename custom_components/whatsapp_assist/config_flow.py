@@ -49,12 +49,9 @@ def _senders_error(text: str) -> str | None:
     return None
 
 
-def _find_agent(hass, words: tuple[str, ...]) -> str | None:
-    """First conversation entity whose id contains one of the words (suggests Gemini / Claude if installed)."""
-    for eid in sorted(hass.states.async_entity_ids("conversation")):
-        if any(w in eid for w in words):
-            return eid
-    return None
+def _find_agents(hass, words: tuple[str, ...]) -> list[str]:
+    """Conversation entities whose id contains one of the words (used to suggest Gemini agents)."""
+    return [eid for eid in sorted(hass.states.async_entity_ids("conversation")) if any(w in eid for w in words)]
 
 
 def _suggest(value):
@@ -80,14 +77,16 @@ class WhatsAppAssistFlow(config_entries.ConfigFlow, domain=DOMAIN):
                     await self.async_set_unique_id(user_input[CONF_PHONE_NUMBER_ID])
                     self._abort_if_unique_id_configured()
                     return self.async_create_entry(title=f"WhatsApp {name}", data=user_input)
+        gemini = _find_agents(self.hass, ("google", "gemini"))
         schema = vol.Schema({
             vol.Required(CONF_PHONE_NUMBER_ID): str,
             vol.Required(CONF_ACCESS_TOKEN): SECRET,
             vol.Required(CONF_APP_SECRET): SECRET,
             vol.Required(CONF_VERIFY_TOKEN, default=secrets.token_urlsafe(24)): str,
             vol.Required(CONF_SENDERS): MULTI,
-            vol.Optional(CONF_AGENT_ID, description=_suggest(_find_agent(self.hass, ("google", "gemini")))): AGENT,
-            vol.Optional(CONF_FALLBACK_AGENT_ID, description=_suggest(_find_agent(self.hass, ("claude", "anthropic")))): AGENT,
+            vol.Optional(CONF_AGENT_ID, description=_suggest(gemini[0] if gemini else None)): AGENT,
+            # optional: a second Gemini agent (another model, same free API key) if one exists
+            vol.Optional(CONF_FALLBACK_AGENT_ID, description=_suggest(gemini[1] if len(gemini) > 1 else None)): AGENT,
             vol.Optional(CONF_LANGUAGE, default=self.hass.config.language or "en"): LANG,
         })
         return self.async_show_form(step_id="user", data_schema=schema, errors=errors,

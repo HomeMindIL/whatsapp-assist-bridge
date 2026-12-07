@@ -8,8 +8,9 @@ devices in plain language, from anywhere.
 - Works with **any Home Assistant conversation agent**: Google Gemini, OpenAI, Anthropic Claude, Ollama or the built-in agent.
 - **Only the people you allow** can talk to it. Each person acts as their own Home Assistant user, so a non-admin user stays non-admin.
 - Every message from Meta is **verified with your app secret** (HMAC-SHA256 signature). Unsigned or forged requests are rejected.
-- Optional **backup agent**: if the main AI service is busy (for example HTTP 503), the bridge retries once and then asks the
-  backup agent. It never repeats an action that was already carried out.
+- Built-in **retry**: if the AI service is busy (for example HTTP 503 "high demand"), the bridge waits a moment and tries again.
+  Optionally it can then ask a **backup agent** (for example a second Gemini agent with a different model, same free API key).
+  It never repeats an action that was already carried out, and never sends raw error text to the user.
 - **Alerts from automations** to WhatsApp (`whatsapp_assist.alert`), with automatic fallback to an approved message template
   outside WhatsApp's 24-hour window.
 - English and Hebrew built in; other languages are easy to add.
@@ -18,7 +19,7 @@ devices in plain language, from anywhere.
 
 | Item | Notes |
 |---|---|
-| Home Assistant 2025.8 or newer | With a conversation agent set up (Settings > Voice assistants). Recommended: **Google Gemini** as the main agent and **Anthropic Claude** as the backup agent (both are suggested automatically in the setup form when installed). |
+| Home Assistant 2025.8 or newer | With a conversation agent set up (Settings > Voice assistants). Recommended: **Google Gemini** (a free API key from Google AI Studio is enough); it is suggested automatically in the setup form. |
 | An external HTTPS URL for Home Assistant | Meta must reach your Home Assistant. Easiest: Home Assistant Cloud (Nabu Casa) remote access. |
 | A Meta (Facebook) account | Used to create a free Meta developer app and a business portfolio. |
 | A phone number for the bot | A number that is **not** registered in the WhatsApp or WhatsApp Business app (a new SIM is easiest). |
@@ -50,7 +51,8 @@ Settings > Devices & services > **Add integration** > *WhatsApp Assist Bridge*, 
 - Verify token: keep the random value that is filled in and copy it for step 3.
 - Allowed people, one per line: `0500000000=person.alex`. A leading 0 is treated as an Israeli number (972); for other countries use the international format, e.g. `+15551234567=person.alex`.
   The person must be linked to a Home Assistant user (Settings > People).
-- Conversation agent and (optionally) a backup agent.
+- Conversation agent (your Gemini agent) and, optionally, a backup agent. A simple free backup: in the Google Gemini integration
+  add a second conversation agent with a different (lighter) model and pick it here.
 
 ### 3. Connect Meta's webhook
 In your Meta app: **WhatsApp > Configuration > Webhook > Edit**:
