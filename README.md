@@ -17,6 +17,10 @@ devices in plain language, from anywhere.
   Outside WhatsApp's 24-hour window alerts use a message template that the integration creates for you.
 - The **one-time Meta steps** (registering the number, connecting the app to your WhatsApp account, the alert template)
   are done by the setup form.
+- **Truth check**: AI assistants sometimes say "turned off" for a device that was already off, or "turned on" after only
+  setting an AC's temperature, because Home Assistant reports that the command was sent, not what the device did. The bridge
+  compares the device states before and after each answer and tells the user what really happened ("the heater was already
+  off, nothing was changed", "the AC is off: only its temperature was set"). It uses each device's first alias as its name.
 - English and Hebrew built in; other languages are easy to add.
 
 ## What you need

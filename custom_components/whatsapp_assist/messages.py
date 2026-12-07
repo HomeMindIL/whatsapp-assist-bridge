@@ -29,6 +29,12 @@ TEXTS: dict[str, dict[str, str]] = {
         "button_expired": "This button is no longer active.",
         "template_body": "Update from home:\n{{1}}\n\nAutomatic message from your smart home.",
         "template_example": "The front door has been open for 10 minutes.",
+        "truth_head": "Checked against the devices:",
+        "truth_already_on": "{name} was already on, nothing was changed.",
+        "truth_already_off": "{name} was already off, nothing was changed.",
+        "truth_still_off": "{name} is still off.",
+        "truth_still_on": "{name} is still on.",
+        "truth_climate_off": "{name} is off: only its temperature was set, it was not turned on.",
     },
     "he": {
         "prompt": (
@@ -57,6 +63,12 @@ TEXTS: dict[str, dict[str, str]] = {
         "button_expired": "הכפתור הזה כבר לא פעיל.",
         "template_body": "עדכון מהבית:\n{{1}}\n\nהודעה אוטומטית מהבית החכם.",
         "template_example": "דלת הכניסה פתוחה כבר 10 דקות.",
+        "truth_head": "בדיקה מול המכשירים:",
+        "truth_already_on": "{name} כבר היה דלוק, לא שיניתי כלום.",
+        "truth_already_off": "{name} כבר היה כבוי, לא שיניתי כלום.",
+        "truth_still_off": "{name} עדיין כבוי.",
+        "truth_still_on": "{name} עדיין דולק.",
+        "truth_climate_off": "{name} כבוי: רק הטמפרטורה שלו עודכנה, הוא לא הודלק.",
     },
 }
 

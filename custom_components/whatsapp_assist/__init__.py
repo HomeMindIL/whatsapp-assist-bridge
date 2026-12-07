@@ -8,6 +8,7 @@ No third-party relay: Meta calls your Home Assistant directly through its extern
 """
 from __future__ import annotations
 
+import asyncio
 import hashlib
 import hmac
 import json
@@ -31,7 +32,7 @@ import homeassistant.helpers.config_validation as cv
 from homeassistant.helpers.storage import Store
 from homeassistant.util import slugify
 
-from . import api
+from . import api, truth
 from .const import (
     ACTION_ID_PREFIX, CONF_ACCESS_TOKEN, CONF_AGENT_ID, CONF_APP_SECRET, CONF_EXTRA_PROMPT, CONF_FALLBACK_AGENT_ID,
     CONF_GRAPH_VERSION, CONF_LANGUAGE, CONF_MIRROR_PHONE, CONF_PHONE_NUMBER_ID, CONF_SENDERS, CONF_SESSION_MINUTES,
@@ -527,6 +528,7 @@ async def handle_message(hass: HomeAssistant, rt: Runtime, msg: dict) -> None:
         conv_id = f"wa-{hashlib.sha256(sender.encode()).hexdigest()[:8]}-{int(now)}"
     rt.sessions[sender] = (conv_id, time.time())
     prompt = (t["prompt"] + " " + (rt.opt(CONF_EXTRA_PROMPT) or "")).strip()
+    before = {s.entity_id: s.state for s in hass.states.async_all()}  # for the truth check
 
     async def run(agent: str | None, cid: str) -> tuple[bool, str]:
         result = await conversation.async_converse(
@@ -567,6 +569,8 @@ async def handle_message(hass: HomeAssistant, rt: Runtime, msg: dict) -> None:
         summary = summarize_actions(turn_results(conv_id) or [], t)
         if summary:
             speech = summary
+    if res["label"] in ("primary", "retry", "fallback"):
+        speech = await _truth_check(hass, turn_results(conv_id) or [], before, speech, t)
     rt.sessions[sender] = (conv_id, time.time())
     if res["label"] != "primary":
         _LOGGER.warning("WhatsApp %s: primary agent failed (%s) -> %s via %s, tried %s, actions %s",
@@ -575,6 +579,29 @@ async def handle_message(hass: HomeAssistant, rt: Runtime, msg: dict) -> None:
                                              "error": (res["error"] or "")[:300], "actions": res["actions"]})
     await send_text(hass, rt, sender, speech or t["done"])
     _LOGGER.debug("WhatsApp %s: %r -> %r", person, text[:200], (speech or "")[:200])
+
+
+async def _truth_check(hass: HomeAssistant, results: list, before: dict[str, str], speech: str, t: dict[str, str]) -> str:
+    """Compare the AI's answer with the real states: 'already off', 'still off', 'AC only got a temperature'."""
+    try:
+        if not results:
+            return speech
+        if truth.needs_after_check(results):
+            await asyncio.sleep(2)  # let local devices report their new state
+        after = {s.entity_id: s.state for s in hass.states.async_all()}
+        ent_reg = er.async_get(hass)
+        names = {}
+        for ent in ent_reg.entities.values():
+            alias = next((a for a in (ent.aliases or ()) if isinstance(a, str) and a.strip()), None)
+            if alias:
+                names[ent.entity_id] = alias
+        notes, all_noop = truth.truth_notes(results, before, after, t, names)
+        if notes:
+            _LOGGER.info("WhatsApp truth check: %s", "; ".join(notes))
+        return truth.apply_notes(speech, notes, all_noop, t)
+    except Exception:  # noqa: BLE001 - never lose the answer because of the check
+        _LOGGER.exception("WhatsApp: truth check failed")
+        return speech
 
 
 async def _phone_button(hass: HomeAssistant, rt: Runtime, sender: str, user_id: str, bid: str, mid: str) -> None:
