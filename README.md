@@ -144,17 +144,22 @@ How it behaves:
   Locks, gates, covers and alarms cannot be scheduled, on purpose.
 - The action runs as the person who asked, with that person's Home Assistant permissions. Each person sees and
   cancels only their own schedules.
+- If a person is taken off the allowed list (or their Home Assistant user is changed or deactivated) while
+  something is still scheduled for them, it is dropped and nothing is sent to that number. The one exception: what
+  they turned on "for a while" is still turned off at its time, so that nothing is left on.
 - It needs an AI conversation agent (Gemini, OpenAI, Claude, Ollama ...). Home Assistant's built-in sentence agent
   cannot use tools.
 
 ## Security notes
 
 - Only numbers on the allow-list are answered. Messages from other numbers are ignored and logged without the number.
-- A person without a linked Home Assistant user is ignored, so the agent never runs with system permissions.
+- A person without a linked, active Home Assistant user is ignored, so the agent never runs with system permissions.
 - Anything your conversation agent can control (the entities exposed to Assist) can be controlled from WhatsApp. Review
   Settings > Voice assistants > **Expose** and do not expose locks, alarms or gates unless you really want that.
 - Message text passes through Meta (WhatsApp) and through your AI provider. Read their privacy terms.
 - Your credentials are stored only in Home Assistant's config entry storage.
+- Deleting the integration also deletes what it saved in Home Assistant's storage (when each person last wrote,
+  schedules that were still waiting).
 - Incoming message text is fired as the `whatsapp_assist_message` event, so it is kept in your Home Assistant database
   like other events (exclude it in the recorder settings if you prefer).
 - Meta's WhatsApp Business terms do not allow general-purpose AI chatbots. The bridge tells the agent to answer only

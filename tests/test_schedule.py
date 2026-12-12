@@ -169,6 +169,11 @@ def test_when_and_list_texts():
 def test_job_round_trip_and_bad_storage():
     job = schedule.Job("a1", "15550001111", "user", "turn_off", ["switch.boiler"], ["Boiler"], 10.0, 1.0)
     assert schedule.Job.from_dict(job.as_dict()) == job
+    closing = schedule.Job("a2", "15550001111", "user", "turn_off", ["switch.boiler"], ["Boiler"], 10.0, 1.0, True)
+    assert schedule.Job.from_dict(closing.as_dict()).closing is True
+    stored_by_an_earlier_build = {k: v for k, v in closing.as_dict().items() if k != "closing"}
+    assert schedule.Job.from_dict(stored_by_an_earlier_build).closing is False
+    assert schedule.Job.from_dict({**closing.as_dict(), "closing": "yes"}).closing is False  # only a real true counts
     assert schedule.Job.from_dict({"id": "x"}) is None
     assert schedule.Job.from_dict({**job.as_dict(), "action": "unlock"}) is None
     other = schedule.Job("b2", "15550001111", "user", "turn_off", ["switch.boiler"], ["Boiler"], 99.0, 2.0)

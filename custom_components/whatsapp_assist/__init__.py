@@ -115,6 +115,14 @@ class Runtime:
         return texts(self.opt(CONF_LANGUAGE, DEFAULT_LANGUAGE))
 
 
+async def _linked_user(hass: HomeAssistant, person: str | None) -> str | None:
+    """The Home Assistant user this person is linked to, when that user exists and is active."""
+    st = hass.states.get(person) if person else None
+    user_id = st.attributes.get("user_id") if st else None
+    user = await hass.auth.async_get_user(user_id) if user_id else None
+    return user_id if user is not None and user.is_active else None
+
+
 async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
     senders, _ = parse_senders(entry.options.get(CONF_SENDERS, entry.data.get(CONF_SENDERS, "")))
     rt = Runtime(entry=entry, senders=senders)
@@ -124,9 +132,14 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
     rt.last_inbound.update({k: float(v) for k, v in (saved.get("last_inbound") or {}).items()})
 
     async def report(to: str, text: str) -> None:
-        await send_alert(hass, rt, to, "", text)
+        if to in rt.senders:  # never to a number that is not (or no longer) on the allowed list
+            await send_alert(hass, rt, to, "", text)
 
-    rt.scheduler = sched.Scheduler(hass, entry.entry_id, lambda: rt.t, report)
+    async def still_allowed(wa_id: str, user_id: str) -> bool:
+        """For a scheduled action that is due: the same rule as for an incoming message, checked again."""
+        return bool(user_id) and await _linked_user(hass, rt.senders.get(wa_id)) == user_id
+
+    rt.scheduler = sched.Scheduler(hass, entry.entry_id, lambda: rt.t, report, still_allowed)
     await rt.scheduler.async_load()
     entry.async_on_unload(rt.scheduler.async_unload)
     if not hass.data[DOMAIN].get("intents"):
@@ -238,6 +251,12 @@ def _register_services(hass: HomeAssistant) -> None:
 
 async def _reload(hass: HomeAssistant, entry: ConfigEntry) -> None:
     await hass.config_entries.async_reload(entry.entry_id)
+
+
+async def async_remove_entry(hass: HomeAssistant, entry: ConfigEntry) -> None:
+    """The integration was deleted: its saved data (who wrote when, pending schedules) goes too."""
+    for key in (f"{DOMAIN}.{entry.entry_id}", f"{DOMAIN}.{entry.entry_id}.scheduled"):
+        await Store(hass, 1, key).async_remove()
 
 
 async def async_unload_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
@@ -502,11 +521,11 @@ async def handle_message(hass: HomeAssistant, rt: Runtime, msg: dict) -> None:
         _LOGGER.warning("WhatsApp: message from a number that is not allowed - ignored")
         hass.bus.async_fire(EVENT_MESSAGE, {"allowed": False, "type": mtype})
         return
-    pstate = hass.states.get(person)
-    user_id = pstate.attributes.get("user_id") if pstate else None
+    user_id = await _linked_user(hass, person)
     if not user_id:
-        # never run the agent without a user: it would act with full (system) permissions
-        _LOGGER.warning("WhatsApp: %s has no linked Home Assistant user - message ignored", person)
+        # never run the agent without a user: it would act with full (system) permissions.
+        # A user that was deactivated in Home Assistant is not served either.
+        _LOGGER.warning("WhatsApp: %s has no linked, active Home Assistant user - message ignored", person)
         return
     rt.touch(sender, now)
 

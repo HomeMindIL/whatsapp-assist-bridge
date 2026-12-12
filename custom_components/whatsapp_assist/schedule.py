@@ -44,17 +44,19 @@ class Job:
     names: list[str]  # display names, same order as entity_ids
     due: float  # epoch seconds
     created: float
+    closing: bool = False  # the turn-off that ends a "turn on for a while" request of the same person
 
     def as_dict(self) -> dict:
         return {"id": self.id, "sender": self.sender, "user_id": self.user_id, "action": self.action,
-                "entity_ids": list(self.entity_ids), "names": list(self.names), "due": self.due, "created": self.created}
+                "entity_ids": list(self.entity_ids), "names": list(self.names), "due": self.due, "created": self.created,
+                "closing": self.closing}
 
     @classmethod
     def from_dict(cls, d: dict) -> "Job | None":
         try:
             job = cls(id=str(d["id"]), sender=str(d["sender"]), user_id=str(d["user_id"]), action=str(d["action"]),
                       entity_ids=[str(e) for e in d["entity_ids"]], names=[str(n) for n in d["names"]],
-                      due=float(d["due"]), created=float(d.get("created", 0)))
+                      due=float(d["due"]), created=float(d.get("created", 0)), closing=d.get("closing") is True)
         except (KeyError, TypeError, ValueError):
             return None
         if job.action not in ACTIONS or not job.entity_ids or len(job.names) != len(job.entity_ids):

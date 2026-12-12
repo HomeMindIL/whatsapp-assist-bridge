@@ -47,7 +47,6 @@ class ScheduleActionTool(_BridgeTool):
     title = "Schedule turning a device on or off"
     description = scheduler.SCHEDULE_DESCRIPTION
     parameters = probatio.Schema(scheduler.schedule_fields(probatio))
-    annotations = ToolAnnotations(destructive=False, idempotent=True, open_world=False)
 
     async def async_call(self, hass: HomeAssistant, tool_input: ToolInput, llm_context: LLMContext) -> ToolResult:
         args = self._args(tool_input)

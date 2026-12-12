@@ -579,6 +579,88 @@ async def test_device_hidden_from_assist_in_the_meantime_is_not_touched(home, se
     assert texts_of(sent) == ["⚠️ I could not turn off Boiler as scheduled. Please check."]
 
 
+async def take_off_the_allowed_list(hass) -> None:
+    """The owner replaces the allowed number by another one; the integration reloads."""
+    hass.config_entries.async_update_entry(hass.entry, data={**hass.entry.data, CONF_SENDERS: f"{OTHER}=person.alex"})
+    await hass.async_block_till_done()
+    assert SENDER not in rt_of(hass).senders and len(rt_of(hass).scheduler.jobs) >= 1
+
+
+async def test_nothing_is_turned_on_for_a_person_who_was_taken_off_the_allowed_list(home, sent, freezer, caplog):
+    await call(home, whatsapp_turn(home), "ScheduleAction", action="turn_on", name="Boiler", delay_minutes=5)
+    allowed = rt_of(home).scheduler._allowed
+    assert await allowed(SENDER, home.user_id)
+    assert not await allowed(SENDER, "another-user")  # the person was linked to another user
+    assert not await allowed(OTHER, home.user_id)
+    await take_off_the_allowed_list(home)
+    await forward(home, freezer, minutes=5, seconds=1)
+    assert home.states.get(BOILER).state == "off"
+    assert sent == [] and not rt_of(home).scheduler.jobs  # dropped, and nothing was sent to that number
+    own = " ".join(r.getMessage() for r in caplog.records if r.name.startswith("custom_components.whatsapp_assist"))
+    assert "no longer an allowed sender" in own and SENDER not in own  # the bridge's log never holds a phone number
+
+
+async def test_what_they_turned_on_for_a_while_is_still_turned_off(home, sent, freezer):
+    """'On for 5 minutes', then the person is removed: the boiler must not stay on, and they get no report."""
+    await call(home, whatsapp_turn(home), "ScheduleAction", action="turn_on", name="Boiler", for_minutes=5)
+    assert home.states.get(BOILER).state == "on"
+    assert [j.closing for j in rt_of(home).scheduler.jobs.values()] == [True]
+    await take_off_the_allowed_list(home)
+    assert [j.closing for j in rt_of(home).scheduler.jobs.values()] == [True]  # kept across the reload
+    await forward(home, freezer, minutes=5, seconds=1)
+    assert home.states.get(BOILER).state == "off"
+    assert sent == []
+
+
+async def test_any_other_turn_off_is_dropped_for_a_person_who_was_taken_off_the_allowed_list(home, sent, freezer):
+    """A turn-off that was asked for by itself ('turn off the camera plug at 03:00') is not a closing one."""
+    await turn(home, BOILER, True)
+    await turn(home, LAMP, True)
+    ctx = whatsapp_turn(home)
+    await call(home, ctx, "ScheduleAction", action="turn_off", name="Boiler", delay_minutes=5)
+    await call(home, ctx, "ScheduleAction", action="turn_off", name="Lamp", for_minutes=5)  # off now, back on later
+    assert home.states.get(LAMP).state == "off"
+    assert [j.closing for j in rt_of(home).scheduler.jobs.values()] == [False, False]
+    await take_off_the_allowed_list(home)
+    await forward(home, freezer, minutes=5, seconds=1)
+    assert home.states.get(BOILER).state == "on" and home.states.get(LAMP).state == "off"
+    assert sent == [] and not rt_of(home).scheduler.jobs
+
+
+async def test_person_whose_user_was_deactivated_is_not_served(home, sent, freezer):
+    await call(home, whatsapp_turn(home), "ScheduleAction", action="turn_on", name="Boiler", delay_minutes=5)
+    user = await home.auth.async_get_user(home.user_id)
+    await home.auth.async_update_user(user, is_active=False)
+    assert not await rt_of(home).scheduler._allowed(SENDER, home.user_id)
+    await forward(home, freezer, minutes=5, seconds=1)
+    assert home.states.get(BOILER).state == "off" and sent == []
+    # and a message from them does not reach the agent
+    message = {"id": "wamid.test9", "from": SENDER, "type": "text", "timestamp": str(int(time.time())),
+               "text": {"body": "turn on the boiler"}}
+    with patch.object(bridge.conversation, "async_converse", side_effect=AssertionError("the agent was called")):
+        await bridge.handle_message(home, rt_of(home), message)
+    assert sent == [] and home.states.get(BOILER).state == "off"
+
+
+async def test_report_never_goes_to_a_number_that_is_not_allowed(home, sent):
+    whatsapp_turn(home)  # the allowed person just wrote, so a free-form message can be sent to them
+    await rt_of(home).scheduler._notify(OTHER, "text")
+    assert sent == []
+    await rt_of(home).scheduler._notify(SENDER, "text")
+    assert texts_of(sent) == ["text"]
+
+
+async def test_deleting_the_integration_leaves_nothing_in_storage(hass_storage, home, sent, freezer):
+    await turn(home, BOILER, True)
+    await call(home, whatsapp_turn(home), "ScheduleAction", action="turn_off", name="Boiler", delay_minutes=5)
+    assert f"{DOMAIN}.{home.entry.entry_id}.scheduled" in hass_storage
+    assert await home.config_entries.async_remove(home.entry.entry_id)
+    await home.async_block_till_done()
+    assert not [key for key in hass_storage if key.startswith(f"{DOMAIN}.")]
+    await forward(home, freezer, minutes=5, seconds=1)
+    assert home.states.get(BOILER).state == "on" and sent == []  # the schedule went with the integration
+
+
 async def test_outside_the_24_hour_window_the_report_uses_the_template(home, sent, freezer):
     await turn(home, BOILER, True)
     await call(home, whatsapp_turn(home), "ScheduleAction", action="turn_off", name="Boiler", delay_minutes=5)

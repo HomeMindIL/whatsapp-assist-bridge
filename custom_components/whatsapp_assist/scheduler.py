@@ -94,13 +94,15 @@ class Scheduler:
     """The pending jobs of one config entry."""
 
     def __init__(self, hass: HomeAssistant, entry_id: str, texts: Callable[[], dict[str, str]],
-                 notify: Callable[[str, str], Awaitable[Any]]) -> None:
+                 notify: Callable[[str, str], Awaitable[Any]],
+                 allowed: Callable[[str, str], Awaitable[bool]] | None = None) -> None:
         self.hass = hass
         self.jobs: dict[str, schedule.Job] = {}
         self._unsub: dict[str, Callable[[], None]] = {}
         self._store: Store = Store(hass, 1, f"{DOMAIN}.{entry_id}.scheduled")
         self._texts = texts
         self._notify = notify  # (wa_id, text) -> sends the WhatsApp report
+        self._allowed = allowed  # (wa_id, user id) -> still an allowed sender, linked to that same user?
 
     async def async_load(self) -> None:
         saved = await self._store.async_load() or {}
@@ -178,6 +180,19 @@ class Scheduler:
             return
         try:
             await self._save()  # first: a crash from here on must not repeat the action after the restart
+            if self._allowed is not None and not await self._allowed(job.sender, job.user_id):
+                # Taken off the allowed list, linked to another user, or their user was deactivated, after
+                # asking: nothing more is done for that person and nothing is sent to that number. The one
+                # exception is the turn-off that ends their own "turn on for a while", so that what they
+                # turned on is not left on.
+                if not job.closing:
+                    _LOGGER.warning("WhatsApp: scheduled %s of %s dropped: the person who asked is no longer an "
+                                    "allowed sender", job.action, job.entity_ids)
+                    return
+                text = await self._carry_out(job)
+                _LOGGER.warning("WhatsApp scheduled %s of %s, asked by a person who is no longer an allowed "
+                                "sender (no report sent): %s", job.action, job.entity_ids, text.replace("\n", " | "))
+                return
             text = await self._carry_out(job)
             _LOGGER.info("WhatsApp scheduled %s of %s: %s", job.action, job.entity_ids, text.replace("\n", " | "))
             await self._notify(job.sender, text)
@@ -374,7 +389,8 @@ async def _schedule(hass: HomeAssistant, context: Context | None, args: dict[str
     steps = ([(action, start)] if start is not None else []) + (
         [(schedule.opposite(action), end)] if end is not None else [])
     jobs = [schedule.Job(id=secrets.token_hex(6), sender=sender, user_id=user_id, action=act,
-                         entity_ids=list(entity_ids), names=list(names), due=due.timestamp(), created=time.time())
+                         entity_ids=list(entity_ids), names=list(names), due=due.timestamp(), created=time.time(),
+                         closing=action == "turn_on" and act == "turn_off")
             for act, due in steps]
     scheduler: Scheduler = rt.scheduler
     added = sum(1 for job in jobs if not any(old.same_target(job) for old in scheduler.jobs.values()))
