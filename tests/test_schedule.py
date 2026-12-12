@@ -90,15 +90,22 @@ def test_truth_check_reads_what_the_bridge_tool_did_right_away():
     from custom_components.whatsapp_assist import truth
 
     tool = "whatsapp_assist__ScheduleAction"
-    res = {"success": True, "now": {"action": "turn_on", "targets": [{"id": "switch.boiler", "name": "Boiler"}]}}
-    notes, all_noop = truth.truth_notes([(tool, res)], {"switch.boiler": "on"}, {"switch.boiler": "on"}, EN)
-    # "already on" is said, but the answer is kept: the turn-off that was scheduled is real news
-    assert notes == [EN["truth_already_on"].format(name="Boiler")] and all_noop is False
+    res = {"success": True, "now": {"action": "turn_on", "targets": [{"id": "switch.boiler", "name": "Boiler"}]},
+           "scheduled": [{"action": "turn_off", "devices": ["Boiler"], "time": "17:45"}]}
+    # It was already on and a turn-off was scheduled: the tool said so to the AI itself. No note: "nothing was
+    # changed" under an answer that has just scheduled a turn-off would contradict it.
+    assert truth.truth_notes([(tool, res)], {"switch.boiler": "on"}, {"switch.boiler": "on"}, EN) == ([], False)
     notes, _ = truth.truth_notes([(tool, res)], {"switch.boiler": "off"}, {"switch.boiler": "off"}, EN)
     assert notes == [EN["truth_still_off"].format(name="Boiler")]
     assert truth.truth_notes([(tool, res)], {"switch.boiler": "off"}, {"switch.boiler": "on"}, EN) == ([], False)
     # scheduled for later only: nothing to compare now
     assert truth.truth_notes([(tool, {"success": True})], {}, {}, EN) == ([], False)
+    # the built-in tool was a no-op next to something that did happen: said without "nothing was changed"
+    done = {"data": {"success": [{"type": "entity", "id": "switch.boiler", "name": "Boiler"}]}}
+    lamp = {"data": {"success": [{"type": "entity", "id": "light.lamp", "name": "Lamp"}]}}
+    states = {"switch.boiler": "on", "light.lamp": "off"}
+    assert truth.truth_notes([("intent__HassTurnOn", done), ("intent__HassTurnOn", lamp)], states,
+                             {"switch.boiler": "on", "light.lamp": "on"}, EN) == (["Boiler was already on."], False)
     # the built-in tool keeps its meaning: everything was already on -> the note replaces the answer
     builtin = {"data": {"success": [{"type": "entity", "id": "switch.boiler", "name": "Boiler"}]}}
     assert truth.truth_notes([("intent__HassTurnOn", builtin)], {"switch.boiler": "on"}, {"switch.boiler": "on"},

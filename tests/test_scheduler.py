@@ -334,7 +334,7 @@ async def test_turned_off_for_a_while_when_it_was_already_off(home, sent, freeze
     """One named device that was off already: it was asked for by name, so it is still turned on afterwards."""
     ok, message, _ = await call(home, whatsapp_turn(home), "ScheduleAction", action="turn_off", name="Lamp",
                                 for_minutes=20)
-    assert ok and message == "Lamp was already off.\nScheduled: turn on Lamp at 18:00."
+    assert ok and message == "Lamp was already off, so it will be turned on at 18:00."
     await forward(home, freezer, minutes=20, seconds=1)
     assert home.states.get(LAMP).state == "on"
 
@@ -419,7 +419,7 @@ async def test_limited_time_when_it_was_already_on(home, sent, freezer):
     await turn(home, BOILER, True)
     ok, message, _ = await call(home, whatsapp_turn(home), "ScheduleAction", action="turn_on", name="Boiler",
                                 for_minutes=10)
-    assert ok and message == "Boiler was already on.\nScheduled: turn off Boiler at 17:50."
+    assert ok and message == "Boiler was already on, so it will be turned off at 17:50."
     await forward(home, freezer, minutes=10, seconds=1)
     assert home.states.get(BOILER).state == "off"
 
@@ -429,7 +429,7 @@ async def test_limited_time_again_replaces_the_earlier_turn_off(home, sent, free
     await call(home, ctx, "ScheduleAction", action="turn_on", name="Boiler", for_minutes=30)
     await forward(home, freezer, minutes=10)
     ok, message, _ = await call(home, ctx, "ScheduleAction", action="turn_on", name="Boiler", for_minutes=60)
-    assert ok and message == "Boiler was already on.\nScheduled: turn off Boiler at 18:50."
+    assert ok and message == "Boiler was already on, so it will be turned off at 18:50."
     assert len(rt_of(home).scheduler.jobs) == 1
     await forward(home, freezer, minutes=25)  # 18:15: the first turn-off (18:10) is gone
     assert home.states.get(BOILER).state == "on"
@@ -815,12 +815,13 @@ async def test_agent_turn_boiler_for_five_minutes(home, agent, sent, freezer):
 
 
 async def test_agent_turn_when_the_boiler_was_already_on(home, agent, sent, freezer):
-    """The truth check still corrects the 'turned on', and the schedule stays."""
+    """The truth check still corrects the 'turned on' of the built-in tool, without 'nothing was changed':
+    a turn-off was scheduled in the same turn."""
     await turn(home, BOILER, True)
     await bridge.handle_message(home, rt_of(home), incoming("turn on the boiler for 5 minutes"))
     assert texts_of(sent) == [
         "The boiler is on and will turn off at 17:45.\n\nChecked against the devices:\n"
-        "Boiler was already on, nothing was changed."]
+        "Boiler was already on."]
     assert len(rt_of(home).scheduler.jobs) == 1
 
 
@@ -857,14 +858,12 @@ async def test_agent_turn_one_call_for_five_minutes(home, agent, sent, freezer):
 
 
 async def test_agent_turn_one_call_when_the_boiler_was_already_on(home, agent, sent, freezer):
-    """The truth check adds 'already on' under the AI's answer and keeps the answer: the schedule is real news."""
+    """The tool itself told the AI 'already on' and scheduled the turn-off: the answer stands alone, with no
+    'nothing was changed' under it."""
     agent.one_call = True
     await turn(home, BOILER, True)
     await bridge.handle_message(home, rt_of(home), incoming("turn on the boiler for 5 minutes"))
-    expected = "The boiler is on and will turn off at 17:45."
-    if not LEGACY:  # older versions hand the bridge only the tool's text, so there the AI's answer stands alone
-        expected += "\n\nChecked against the devices:\nBoiler was already on, nothing was changed."
-    assert texts_of(sent) == [expected]
+    assert texts_of(sent) == ["The boiler is on and will turn off at 17:45."]
     assert len(rt_of(home).scheduler.jobs) == 1
 
 

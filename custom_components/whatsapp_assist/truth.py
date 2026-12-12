@@ -64,7 +64,7 @@ def truth_notes(results: list[tuple[str, object]], before: dict[str, str], after
               (then the AI's "done" text is misleading and the notes should replace it).
     """
     names = names or {}
-    notes: list[str] = []
+    notes: list[str | tuple[bool, str]] = []  # a tuple = "was already on/off": (wanted on?, name)
     actions = 0
     noops = 0
     for name, res in results:
@@ -77,10 +77,12 @@ def truth_notes(results: list[tuple[str, object]], before: dict[str, str], after
             want = own[0] if own else ON_OFF[base] == "on"
             already = [n for e, n in targets if _is_on(e.split(".", 1)[0], before.get(e)) is want]
             if len(already) == len(targets):
-                # the bridge's own tool also scheduled something: that part of the answer is real news
-                noops += 0 if own else 1
-                key = "truth_already_on" if want else "truth_already_off"
-                notes.extend(t[key].format(name=n) for n in already)
+                if own and isinstance(res, dict) and res.get("scheduled"):
+                    # The bridge's own tool told the AI itself "it was already on" and scheduled the opposite
+                    # action: there is nothing to correct, and "nothing was changed" would contradict the answer.
+                    continue
+                noops += 1
+                notes.extend((want, n) for n in already)
                 continue
             for e, n in targets:
                 dom = e.split(".", 1)[0]
@@ -93,7 +95,17 @@ def truth_notes(results: list[tuple[str, object]], before: dict[str, str], after
             for e, n in _targets(res):
                 if e.startswith("climate.") and after.get(e) == "off":
                     notes.append(t["truth_climate_off"].format(name=names.get(e, n)))
-    return notes, actions > 0 and noops == actions
+    all_noop = actions > 0 and noops == actions
+    lines: list[str] = []
+    for note in notes:
+        if isinstance(note, tuple):
+            want, n = note
+            full = "truth_already_on" if want else "truth_already_off"
+            # "nothing was changed" is only true when nothing else happened in this turn
+            short = "sched_now_already_on" if want else "sched_now_already_off"
+            note = (t[full] if all_noop else t.get(short) or t[full]).format(name=n)
+        lines.append(note)
+    return lines, all_noop
 
 
 def apply_notes(speech: str, notes: list[str], all_noop: bool, t: dict[str, str]) -> str:

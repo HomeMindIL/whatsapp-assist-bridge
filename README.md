@@ -135,6 +135,9 @@ How it behaves:
   by itself. For anything that repeats, use a Home Assistant automation.
 - A "for a while" request is one step for the AI: the bridge itself switches the device and plans the opposite
   action, so the second half cannot be forgotten.
+- If the device is already on when you ask to turn it on "for 30 minutes", nothing is switched now and it is
+  still turned off after the 30 minutes; the answer says so ("already on, so it will be turned off at 18:10").
+  The same holds the other way round.
 - When the time comes you get a WhatsApp message with the real outcome: "As scheduled, I turned off Boiler",
   "it was already off", or "I tried, but it is still on. Please check".
 - Schedules are stored by Home Assistant and survive a restart. If Home Assistant was down at the scheduled time, a

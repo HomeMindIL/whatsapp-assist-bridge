@@ -270,5 +270,12 @@ def now_text(action: str, results: list[tuple[str, str]], t: dict[str, str]) -> 
     return "\n".join(lines)
 
 
+def already_then_text(action: str, names: list[str], when: str, t: dict[str, str]) -> str:
+    """Asked to turn on 'for a while' what was already on (or off what was off): nothing was switched now, and the
+    opposite still happens when the time is over. One plain sentence, so that it cannot be read as two things."""
+    key = "sched_now_already_on_then" if action == "turn_on" else "sched_now_already_off_then"
+    return t[key].format(name=", ".join(names), time=when)
+
+
 def missed_text(names: list[str], when: str, t: dict[str, str]) -> str:
     return t["sched_missed_on"].format(name=", ".join(names), time=when)

@@ -399,12 +399,15 @@ async def _schedule(hass: HomeAssistant, context: Context | None, args: dict[str
 
     lines: list[str] = []
     extra: dict[str, Any] = {}
+    all_already = False  # asked "on for a while" for what was already on (or "off for a while" for what was off)
     if start is None:  # "for N minutes" / "until HH:MM" without a start time: the action itself happens now
         results = await scheduler.async_switch(action, entity_ids, names, user_id)
         if all(o == "error" for _, o in results):
             return _fail(f"Could not {action.replace('_', ' ')} {', '.join(names)}: Home Assistant refused the "
                          "command or the device is not available. Nothing was scheduled. Tell the user.")
-        lines.append(schedule.now_text(action, results, rt.t))
+        all_already = all(o == "already" for _, o in results)
+        if not all_already:
+            lines.append(schedule.now_text(action, results, rt.t))
         back = [i for i, (_, o) in enumerate(results) if o != "already"]
         if action == "turn_off" and 0 < len(back) < len(results):
             # several devices, some were off before: only what was really turned off comes back on
@@ -418,7 +421,8 @@ async def _schedule(hass: HomeAssistant, context: Context | None, args: dict[str
     for job, (act, due) in zip(jobs, steps):
         replaced = await scheduler.async_add(job) or replaced
         when = schedule.when_text(due, now, rt.t)
-        lines.append(schedule.set_text(act, job.names, when, rt.t))
+        lines.append(schedule.already_then_text(action, job.names, when, rt.t) if all_already else
+                     schedule.set_text(act, job.names, when, rt.t))
         scheduled.append({"action": act, "devices": job.names, "time": when,
                           "minutes_from_now": round((due - now).total_seconds() / 60, 1)})
     return _ok("\n".join(lines), devices=names, scheduled=scheduled, replaced_earlier_schedule=replaced, **extra)

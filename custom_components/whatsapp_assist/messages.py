@@ -31,7 +31,8 @@ TEXTS: dict[str, dict[str, str]] = {
             "The tool works up to 24 hours ahead, survives a restart and reports in this chat when each action was "
             "carried out. Use any other scheduling or timer tool only for commands that are not turning something "
             "on or off. Never promise a later action unless the call succeeded, and write in your answer the "
-            "times that the tool returned. "
+            "times that the tool returned. When the tool answers that the device was already on (or already off), "
+            "say exactly that, and when it will be turned off (or on). "
             "Use GetScheduledActions when asked what is scheduled, and CancelScheduledActions to cancel."
         ),
         "text_only": "For now I only understand text messages.",
@@ -66,6 +67,8 @@ TEXTS: dict[str, dict[str, str]] = {
         "sched_now_done_off": "Turned off {name}.",
         "sched_now_already_on": "{name} was already on.",
         "sched_now_already_off": "{name} was already off.",
+        "sched_now_already_on_then": "{name} was already on, so it will be turned off at {time}.",
+        "sched_now_already_off_then": "{name} was already off, so it will be turned on at {time}.",
         "sched_now_sent_on": "Sent the turn-on command to {name}.",
         "sched_now_sent_off": "Sent the turn-off command to {name}.",
         "sched_now_failed_on": "Tried to turn on {name}, but it is still off.",
@@ -121,6 +124,7 @@ TEXTS: dict[str, dict[str, str]] = {
             "הכלי עובד עד 24 שעות קדימה, נשמר גם אחרי הפעלה מחדש ומדווח בצ'אט הזה כשכל פעולה בוצעה. "
             "בכלי תזמון או טיימר אחר השתמש רק לפקודות שאינן הדלקה או כיבוי. "
             "לעולם אל תבטיח פעולה עתידית אם הקריאה לכלי לא הצליחה, ובתשובה שלך כתוב את השעות שהכלי החזיר. "
+            "כשהכלי עונה שהמכשיר כבר במצב דלוק (או כבר במצב כבוי), כתוב בדיוק את זה, ומתי הוא יכבה (או יידלק). "
             "כששואלים מה מתוזמן השתמש ב-GetScheduledActions, ולביטול ב-CancelScheduledActions."
         ),
         "text_only": "כרגע אני מבין רק הודעות טקסט.",
@@ -145,20 +149,22 @@ TEXTS: dict[str, dict[str, str]] = {
         "template_body": "עדכון מהבית:\n{{1}}\n\nהודעה אוטומטית מהבית החכם.",
         "template_example": "דלת הכניסה פתוחה כבר 10 דקות.",
         "truth_head": "בדיקה מול המכשירים:",
-        "truth_already_on": "{name} כבר היה דלוק, לא שיניתי כלום.",
-        "truth_already_off": "{name} כבר היה כבוי, לא שיניתי כלום.",
-        "truth_still_off": "{name} עדיין כבוי.",
-        "truth_still_on": "{name} עדיין דולק.",
+        "truth_already_on": "{name} כבר במצב דלוק, לא שיניתי כלום.",
+        "truth_already_off": "{name} כבר במצב כבוי, לא שיניתי כלום.",
+        "truth_still_off": "{name} עדיין במצב כבוי.",
+        "truth_still_on": "{name} עדיין במצב דלוק.",
         "truth_climate_off": "{name} כבוי: רק הטמפרטורה שלו עודכנה, הוא לא הודלק.",
         "sched_tomorrow": "מחר {time}",
         "sched_now_done_on": "הדלקתי את {name}.",
         "sched_now_done_off": "כיביתי את {name}.",
-        "sched_now_already_on": "{name} כבר היה דלוק.",
-        "sched_now_already_off": "{name} כבר היה כבוי.",
+        "sched_now_already_on": "{name} כבר במצב דלוק.",
+        "sched_now_already_off": "{name} כבר במצב כבוי.",
+        "sched_now_already_on_then": "{name} כבר במצב דלוק, לכן הכיבוי יתבצע בשעה {time}.",
+        "sched_now_already_off_then": "{name} כבר במצב כבוי, לכן ההדלקה תתבצע בשעה {time}.",
         "sched_now_sent_on": "שלחתי פקודת הדלקה אל {name}.",
         "sched_now_sent_off": "שלחתי פקודת כיבוי אל {name}.",
-        "sched_now_failed_on": "ניסיתי להדליק את {name}, אבל הוא עדיין כבוי.",
-        "sched_now_failed_off": "ניסיתי לכבות את {name}, אבל הוא עדיין דולק.",
+        "sched_now_failed_on": "ניסיתי להדליק את {name}, אבל המצב עדיין כבוי.",
+        "sched_now_failed_off": "ניסיתי לכבות את {name}, אבל המצב עדיין דלוק.",
         "sched_now_error_on": "לא הצלחתי להדליק את {name}.",
         "sched_now_error_off": "לא הצלחתי לכבות את {name}.",
         "sched_set_on": "תזמנתי הדלקה של {name} לשעה {time}.",
@@ -171,12 +177,12 @@ TEXTS: dict[str, dict[str, str]] = {
         "sched_cancel_none": "לא היה תזמון לבטל.",
         "sched_done_on": "⏰ כמתוזמן, הדלקתי את {name}.",
         "sched_done_off": "⏰ כמתוזמן, כיביתי את {name}.",
-        "sched_already_on": "⏰ הגיע הזמן להדליק את {name}, אבל הוא כבר היה דלוק.",
-        "sched_already_off": "⏰ הגיע הזמן לכבות את {name}, אבל הוא כבר היה כבוי.",
+        "sched_already_on": "⏰ הגיע הזמן להדליק את {name}, אבל לא היה צורך: כבר במצב דלוק.",
+        "sched_already_off": "⏰ הגיע הזמן לכבות את {name}, אבל לא היה צורך: כבר במצב כבוי.",
         "sched_sent_on": "⏰ כמתוזמן, שלחתי פקודת הדלקה אל {name}.",
         "sched_sent_off": "⏰ כמתוזמן, שלחתי פקודת כיבוי אל {name}.",
-        "sched_failed_on": "⚠️ ניסיתי להדליק את {name} כמתוזמן, אבל הוא עדיין כבוי. כדאי לבדוק.",
-        "sched_failed_off": "⚠️ ניסיתי לכבות את {name} כמתוזמן, אבל הוא עדיין דולק. כדאי לבדוק.",
+        "sched_failed_on": "⚠️ ניסיתי להדליק את {name} כמתוזמן, אבל המצב עדיין כבוי. כדאי לבדוק.",
+        "sched_failed_off": "⚠️ ניסיתי לכבות את {name} כמתוזמן, אבל המצב עדיין דלוק. כדאי לבדוק.",
         "sched_error_on": "⚠️ לא הצלחתי להדליק את {name} כמתוזמן. כדאי לבדוק.",
         "sched_error_off": "⚠️ לא הצלחתי לכבות את {name} כמתוזמן. כדאי לבדוק.",
         "sched_late": "(בוצע באיחור: הום אסיסטנט לא פעל בזמן המתוזמן.)",
