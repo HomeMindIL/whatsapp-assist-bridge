@@ -32,7 +32,7 @@ import homeassistant.helpers.config_validation as cv
 from homeassistant.helpers.storage import Store
 from homeassistant.util import slugify
 
-from . import api, truth
+from . import api, scheduler as sched, truth
 from .const import (
     ACTION_ID_PREFIX, CONF_ACCESS_TOKEN, CONF_AGENT_ID, CONF_APP_SECRET, CONF_EXTRA_PROMPT, CONF_FALLBACK_AGENT_ID,
     CONF_GRAPH_VERSION, CONF_LANGUAGE, CONF_MIRROR_PHONE, CONF_PHONE_NUMBER_ID, CONF_SENDERS, CONF_SESSION_MINUTES,
@@ -94,6 +94,10 @@ class Runtime:
     # WhatsApp reply-button id -> (wa_id, phone action id, button title, time sent)
     buttons: dict[str, tuple[str, str, str, float]] = field(default_factory=dict)
     recent: dict[tuple[str, str], float] = field(default_factory=dict)  # (wa_id, text) -> time (phone-copy dedup)
+    # context id of a WhatsApp message that is being answered right now -> (wa_id, HA user id).
+    # The AI tools of the bridge (scheduling) only work for these, and act for that person.
+    active: dict[str, tuple[str, str]] = field(default_factory=dict)
+    scheduler: sched.Scheduler | None = None  # scheduled on/off actions
 
     def touch(self, wa_id: str, when: float) -> None:
         self.last_inbound[wa_id] = when
@@ -118,6 +122,16 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
     rt.store = Store(hass, 1, f"{DOMAIN}.{entry.entry_id}")
     saved = await rt.store.async_load() or {}
     rt.last_inbound.update({k: float(v) for k, v in (saved.get("last_inbound") or {}).items()})
+
+    async def report(to: str, text: str) -> None:
+        await send_alert(hass, rt, to, "", text)
+
+    rt.scheduler = sched.Scheduler(hass, entry.entry_id, lambda: rt.t, report)
+    await rt.scheduler.async_load()
+    entry.async_on_unload(rt.scheduler.async_unload)
+    if not hass.data[DOMAIN].get("intents"):
+        sched.async_register_legacy_intents(hass)
+        hass.data[DOMAIN]["intents"] = True
     if not hass.data[DOMAIN].get("view"):
         hass.http.register_view(WhatsAppWebhookView(hass))
         hass.data[DOMAIN]["view"] = True
@@ -527,7 +541,7 @@ async def handle_message(hass: HomeAssistant, rt: Runtime, msg: dict) -> None:
         # Own (non-ULID) id: HA keeps it as is, so after a failure we can look into that exact turn.
         conv_id = f"wa-{hashlib.sha256(sender.encode()).hexdigest()[:8]}-{int(now)}"
     rt.sessions[sender] = (conv_id, time.time())
-    prompt = (t["prompt"] + " " + (rt.opt(CONF_EXTRA_PROMPT) or "")).strip()
+    prompt = " ".join(p for p in (t["prompt"], t["prompt_schedule"], rt.opt(CONF_EXTRA_PROMPT)) if p).strip()
     before = {s.entity_id: s.state for s in hass.states.async_all()}  # for the truth check
 
     async def run(agent: str | None, cid: str) -> tuple[bool, str]:
@@ -547,7 +561,12 @@ async def handle_message(hass: HomeAssistant, rt: Runtime, msg: dict) -> None:
             log = (hass.data.get(DATA_CHAT_LOGS) or {}).get(cid)
             if log is None:
                 return []
-            return [(c.tool_name, c.tool_result) for c in log.content[log.turn_start:]
+            start = getattr(log, "turn_start", None)
+            if start is None:  # Home Assistant versions without it: the turn starts after the last user message
+                start = max((i for i, c in enumerate(log.content) if getattr(c, "role", "") == "user"), default=-1) + 1
+            # newer Home Assistant: the data is in c.result.data (c.tool_result is deprecated there)
+            return [(c.tool_name, c.result.data if hasattr(c, "result") else c.tool_result)
+                    for c in log.content[start:]
                     if isinstance(c, ToolResultContent) and not is_read_only(c.tool_name)]
         except Exception:  # noqa: BLE001
             _LOGGER.exception("WhatsApp: could not inspect the failed turn - not retrying")
@@ -561,9 +580,13 @@ async def handle_message(hass: HomeAssistant, rt: Runtime, msg: dict) -> None:
     fallback = rt.opt(CONF_FALLBACK_AGENT_ID) or None
     if fallback and hass.states.get(fallback) is None:
         fallback = None
-    res = await converse_with_fallback(run, actions_in_turn, primary, fallback, conv_id,
-                                       msg_busy=t["busy"], msg_acted=t["acted"],
-                                       before_attempt=lambda: mark_read_typing(hass, rt, mid))
+    rt.active[context.id] = (sender, user_id)  # the bridge's AI tools work only while this message is answered
+    try:
+        res = await converse_with_fallback(run, actions_in_turn, primary, fallback, conv_id,
+                                           msg_busy=t["busy"], msg_acted=t["acted"],
+                                           before_attempt=lambda: mark_read_typing(hass, rt, mid))
+    finally:
+        rt.active.pop(context.id, None)
     speech = res["speech"]
     if res["label"] == "acted":
         summary = summarize_actions(turn_results(conv_id) or [], t)

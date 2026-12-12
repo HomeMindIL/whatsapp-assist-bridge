@@ -1,0 +1,147 @@
+"""Scheduled on/off actions: the pure logic (no Home Assistant imports, so it can be tested on its own).
+
+The built-in Assist tools act now; they cannot do something later. So "turn the boiler on for 5 minutes"
+ended with a boiler that stayed on. The bridge gives the AI its own tool for that: it turns a device on
+or off at a later time (in N minutes, or at HH:MM), keeps the job across restarts and reports in the
+WhatsApp chat what really happened when the time came. The Home Assistant side is in scheduler.py.
+"""
+from __future__ import annotations
+
+from dataclasses import dataclass
+from datetime import datetime, timedelta
+
+ACTIONS = ("turn_on", "turn_off")
+# Only devices whose on/off state the bridge can verify afterwards (same list as the truth check).
+# Locks, gates, covers and alarms are left out on purpose: nothing risky happens while nobody is watching.
+DOMAINS = ("light", "switch", "fan", "input_boolean", "climate", "humidifier")
+MAX_DELAY_MINUTES = 24 * 60
+MAX_PENDING = 20  # per person
+MAX_TARGETS = 20  # devices in one job
+LATE_SECONDS = 5 * 60  # later than this (Home Assistant was down): say so in the report
+LATE_ON_SKIP_SECONDS = 15 * 60  # a turn-on this late is skipped; a turn-off is always carried out
+
+
+class ScheduleError(ValueError):
+    """A request that cannot be scheduled. The text is for the AI, which explains it to the user."""
+
+
+@dataclass
+class Job:
+    id: str
+    sender: str  # WhatsApp id of the person who asked
+    user_id: str  # their Home Assistant user: the action runs with that user's permissions
+    action: str  # turn_on / turn_off
+    entity_ids: list[str]
+    names: list[str]  # display names, same order as entity_ids
+    due: float  # epoch seconds
+    created: float
+
+    def as_dict(self) -> dict:
+        return {"id": self.id, "sender": self.sender, "user_id": self.user_id, "action": self.action,
+                "entity_ids": list(self.entity_ids), "names": list(self.names), "due": self.due, "created": self.created}
+
+    @classmethod
+    def from_dict(cls, d: dict) -> "Job | None":
+        try:
+            job = cls(id=str(d["id"]), sender=str(d["sender"]), user_id=str(d["user_id"]), action=str(d["action"]),
+                      entity_ids=[str(e) for e in d["entity_ids"]], names=[str(n) for n in d["names"]],
+                      due=float(d["due"]), created=float(d.get("created", 0)))
+        except (KeyError, TypeError, ValueError):
+            return None
+        if job.action not in ACTIONS or not job.entity_ids or len(job.names) != len(job.entity_ids):
+            return None
+        return job
+
+    def same_target(self, other: "Job") -> bool:
+        return (self.sender == other.sender and self.action == other.action
+                and set(self.entity_ids) == set(other.entity_ids))
+
+
+def parse_when(delay_minutes: object, at_time: object, now: datetime) -> datetime:
+    """Exactly one of delay_minutes (number) / at_time ('HH:MM', the next time the clock shows it) -> due time."""
+    has_delay = delay_minutes not in (None, "")
+    has_time = at_time not in (None, "")
+    if has_delay == has_time:
+        raise ScheduleError("Pass exactly one of delay_minutes or at_time.")
+    if has_delay:
+        try:
+            minutes = float(delay_minutes)  # type: ignore[arg-type]
+        except (TypeError, ValueError):
+            raise ScheduleError("delay_minutes must be a number of minutes.") from None
+        if not 0 < minutes <= MAX_DELAY_MINUTES:
+            raise ScheduleError("delay_minutes must be more than 0 and at most 1440 (24 hours).")
+        return now + timedelta(minutes=minutes)
+    parts = str(at_time).strip().split(":")
+    try:
+        if len(parts) not in (2, 3):
+            raise ValueError
+        hour, minute = int(parts[0]), int(parts[1])
+        if not (0 <= hour <= 23 and 0 <= minute <= 59):
+            raise ValueError
+    except ValueError:
+        raise ScheduleError("at_time must be a 24-hour clock time such as 06:30 or 18:05.") from None
+    due = now.replace(hour=hour, minute=minute, second=0, microsecond=0)
+    if due <= now:
+        due += timedelta(days=1)
+    return due
+
+
+def late_decision(action: str, due: float, now: float) -> str:
+    """'run' or 'skip' for a job whose time has come (possibly long ago, when Home Assistant was down)."""
+    if action == "turn_on" and now - due > LATE_ON_SKIP_SECONDS:
+        return "skip"
+    return "run"
+
+
+def when_text(due: datetime, now: datetime, t: dict[str, str]) -> str:
+    """'18:05', or 'tomorrow 06:00' when it is not today."""
+    clock = due.strftime("%H:%M")
+    return clock if due.date() == now.date() else t["sched_tomorrow"].format(time=clock)
+
+
+def set_text(action: str, names: list[str], when: str, t: dict[str, str]) -> str:
+    key = "sched_set_on" if action == "turn_on" else "sched_set_off"
+    return t[key].format(name=", ".join(names), time=when)
+
+
+def list_text(jobs: list[tuple[str, list[str], str]], t: dict[str, str]) -> str:
+    """jobs = [(action, names, when text)]."""
+    if not jobs:
+        return t["sched_none"]
+    lines = [t["sched_item_on" if a == "turn_on" else "sched_item_off"].format(name=", ".join(n), time=w)
+             for a, n, w in jobs]
+    return t["sched_list_head"] + "\n" + "\n".join(lines)
+
+
+def outcome(want_on: bool, before_on: bool | None, after_on: bool | None, failed: bool, slow_device: bool) -> str:
+    """What happened to one device: done / already / error / sent / failed.
+
+    before_on / after_on: True, False or None (unknown or unavailable).
+    failed: the Home Assistant action raised an error. slow_device: its state may lag (cloud ACs).
+    """
+    if before_on is want_on and after_on is want_on:
+        return "already"
+    if after_on is want_on:
+        return "done"
+    if failed:
+        return "error"
+    if slow_device or after_on is None:
+        return "sent"  # the command went out, the new state is not confirmed yet
+    return "failed"
+
+
+def outcome_text(action: str, results: list[tuple[str, str]], late: bool, t: dict[str, str]) -> str:
+    """results = [(device name, outcome)] -> the WhatsApp report, one line per kind of outcome."""
+    suffix = "on" if action == "turn_on" else "off"
+    lines = []
+    for kind in ("done", "already", "sent", "failed", "error"):
+        names = [n for n, o in results if o == kind]
+        if names:
+            lines.append(t[f"sched_{kind}_{suffix}"].format(name=", ".join(names)))
+    if late and lines:
+        lines.append(t["sched_late"])
+    return "\n".join(lines)
+
+
+def missed_text(names: list[str], when: str, t: dict[str, str]) -> str:
+    return t["sched_missed_on"].format(name=", ".join(names), time=when)

@@ -15,6 +15,9 @@ TRANSIENT = (
     "500", "internal", "deadline", "timeout", "timed out", "try again", "busy", "connection", "temporarily",
 )
 READ_ONLY_PREFIXES = ("Get", "HassGet", "todo_get", "calendar_get")
+# Newer Home Assistant versions prefix every tool name with its integration: "intent__HassTurnOn".
+READ_ONLY_NAMES = {"calendar__get_events", "todo__get_items", "WhatsappAssistGetScheduledActions"}
+USER_NAMED = ("script", "intent_script")  # the user picks these names: "script__get_ready" still acts
 
 
 def is_transient(err: str) -> bool:
@@ -23,7 +26,12 @@ def is_transient(err: str) -> bool:
 
 
 def is_read_only(tool_name: str, extra: set[str] | None = None) -> bool:
-    return tool_name in (extra or set()) or tool_name.startswith(READ_ONLY_PREFIXES)
+    if tool_name in READ_ONLY_NAMES or tool_name in (extra or set()):
+        return True
+    namespace, sep, base = tool_name.partition("__")
+    if not sep:
+        return tool_name.startswith(READ_ONLY_PREFIXES)
+    return namespace not in USER_NAMED and base.startswith(READ_ONLY_PREFIXES)
 
 
 async def converse_with_fallback(

@@ -13,6 +13,15 @@ TEXTS: dict[str, dict[str, str]] = {
             "You are the assistant of this smart home only: device control, home status, history and schedules. "
             "If asked about anything unrelated to the home, politely say you only answer about the home."
         ),
+        "prompt_schedule": (
+            "To turn a device on or off later (up to 24 hours ahead) use the ScheduleAction tool: it survives a restart "
+            "and reports in this chat when the action was carried out. Use any other scheduling or timer tool only for "
+            "commands that are not turning something on or off. "
+            "When asked to turn something on for a limited time (for example: turn on the boiler for 5 minutes), "
+            "turn it on now and also schedule turning it off. Never promise a later action unless the scheduling "
+            "call succeeded, and take the time from its result. "
+            "Use GetScheduledActions when asked what is scheduled, and CancelScheduledActions to cancel."
+        ),
         "text_only": "For now I only understand text messages.",
         "new_chat": "Started a new conversation.",
         "done": "Done.",
@@ -40,6 +49,27 @@ TEXTS: dict[str, dict[str, str]] = {
         "truth_still_off": "{name} is still off.",
         "truth_still_on": "{name} is still on.",
         "truth_climate_off": "{name} is off: only its temperature was set, it was not turned on.",
+        "sched_tomorrow": "tomorrow {time}",
+        "sched_set_on": "Scheduled: turn on {name} at {time}.",
+        "sched_set_off": "Scheduled: turn off {name} at {time}.",
+        "sched_none": "Nothing is scheduled.",
+        "sched_list_head": "Scheduled:",
+        "sched_item_on": "Turn on {name} at {time}",
+        "sched_item_off": "Turn off {name} at {time}",
+        "sched_cancelled": "Cancelled:",
+        "sched_cancel_none": "There was nothing scheduled to cancel.",
+        "sched_done_on": "⏰ As scheduled, I turned on {name}.",
+        "sched_done_off": "⏰ As scheduled, I turned off {name}.",
+        "sched_already_on": "⏰ It was time to turn on {name}, but it was already on.",
+        "sched_already_off": "⏰ It was time to turn off {name}, but it was already off.",
+        "sched_sent_on": "⏰ As scheduled, I sent the turn-on command to {name}.",
+        "sched_sent_off": "⏰ As scheduled, I sent the turn-off command to {name}.",
+        "sched_failed_on": "⚠️ I tried to turn on {name} as scheduled, but it is still off. Please check.",
+        "sched_failed_off": "⚠️ I tried to turn off {name} as scheduled, but it is still on. Please check.",
+        "sched_error_on": "⚠️ I could not turn on {name} as scheduled. Please check.",
+        "sched_error_off": "⚠️ I could not turn off {name} as scheduled. Please check.",
+        "sched_late": "(Carried out late: Home Assistant was not running at the scheduled time.)",
+        "sched_missed_on": "⚠️ The scheduled turn-on of {name} at {time} was skipped: Home Assistant was not running at that time.",
     },
     "he": {
         "prompt": (
@@ -51,6 +81,14 @@ TEXTS: dict[str, dict[str, str]] = {
             "לעולם אל תענה תשובה שלא קשורה למה שנכתב. "
             "אתה עוזר של הבית החכם בלבד: שליטה במכשירים, מצב הבית, היסטוריה ותזמונים. "
             "אם שואלים על נושא שלא קשור לבית, אמור בנימוס שאתה עונה רק על הבית."
+        ),
+        "prompt_schedule": (
+            "כדי להדליק או לכבות מכשיר בזמן מאוחר יותר (עד 24 שעות קדימה) השתמש בכלי ScheduleAction: "
+            "הוא נשמר גם אחרי הפעלה מחדש ומדווח בצ'אט הזה כשהפעולה בוצעה. בכלי תזמון או טיימר אחר השתמש רק "
+            "לפקודות שאינן הדלקה או כיבוי. "
+            "כשמבקשים להדליק משהו לזמן מוגבל (למשל: תדליק את הדוד ל-5 דקות), הדלק אותו עכשיו וגם תזמן את הכיבוי שלו. "
+            "לעולם אל תבטיח פעולה עתידית אם הקריאה לכלי התזמון לא הצליחה, ואת שעת הביצוע קח מהתשובה של הכלי. "
+            "כששואלים מה מתוזמן השתמש ב-GetScheduledActions, ולביטול ב-CancelScheduledActions."
         ),
         "text_only": "כרגע אני מבין רק הודעות טקסט.",
         "new_chat": "התחלנו שיחה חדשה.",
@@ -79,6 +117,27 @@ TEXTS: dict[str, dict[str, str]] = {
         "truth_still_off": "{name} עדיין כבוי.",
         "truth_still_on": "{name} עדיין דולק.",
         "truth_climate_off": "{name} כבוי: רק הטמפרטורה שלו עודכנה, הוא לא הודלק.",
+        "sched_tomorrow": "מחר {time}",
+        "sched_set_on": "תזמנתי הדלקה של {name} לשעה {time}.",
+        "sched_set_off": "תזמנתי כיבוי של {name} לשעה {time}.",
+        "sched_none": "אין פעולות מתוזמנות.",
+        "sched_list_head": "מתוזמן:",
+        "sched_item_on": "הדלקה של {name} בשעה {time}",
+        "sched_item_off": "כיבוי של {name} בשעה {time}",
+        "sched_cancelled": "ביטלתי:",
+        "sched_cancel_none": "לא היה תזמון לבטל.",
+        "sched_done_on": "⏰ כמתוזמן, הדלקתי את {name}.",
+        "sched_done_off": "⏰ כמתוזמן, כיביתי את {name}.",
+        "sched_already_on": "⏰ הגיע הזמן להדליק את {name}, אבל הוא כבר היה דלוק.",
+        "sched_already_off": "⏰ הגיע הזמן לכבות את {name}, אבל הוא כבר היה כבוי.",
+        "sched_sent_on": "⏰ כמתוזמן, שלחתי פקודת הדלקה אל {name}.",
+        "sched_sent_off": "⏰ כמתוזמן, שלחתי פקודת כיבוי אל {name}.",
+        "sched_failed_on": "⚠️ ניסיתי להדליק את {name} כמתוזמן, אבל הוא עדיין כבוי. כדאי לבדוק.",
+        "sched_failed_off": "⚠️ ניסיתי לכבות את {name} כמתוזמן, אבל הוא עדיין דולק. כדאי לבדוק.",
+        "sched_error_on": "⚠️ לא הצלחתי להדליק את {name} כמתוזמן. כדאי לבדוק.",
+        "sched_error_off": "⚠️ לא הצלחתי לכבות את {name} כמתוזמן. כדאי לבדוק.",
+        "sched_late": "(בוצע באיחור: הום אסיסטנט לא פעל בזמן המתוזמן.)",
+        "sched_missed_on": "⚠️ ההדלקה המתוזמנת של {name} לשעה {time} לא בוצעה: הום אסיסטנט לא פעל באותו זמן.",
     },
 }
 
