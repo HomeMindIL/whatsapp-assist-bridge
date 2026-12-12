@@ -14,12 +14,22 @@ TEXTS: dict[str, dict[str, str]] = {
             "If asked about anything unrelated to the home, politely say you only answer about the home."
         ),
         "prompt_schedule": (
-            "To turn a device on or off later (up to 24 hours ahead) use the ScheduleAction tool: it survives a restart "
-            "and reports in this chat when the action was carried out. Use any other scheduling or timer tool only for "
-            "commands that are not turning something on or off. "
-            "When asked to turn something on for a limited time (for example: turn on the boiler for 5 minutes), "
-            "turn it on now and also schedule turning it off. Never promise a later action unless the scheduling "
-            "call succeeded, and take the time from its result. "
+            "When a request to turn a device on or off includes a time, use the ScheduleAction tool: once, with the "
+            "action that was asked for, and without calling another on/off tool or a script for that request. "
+            "delay_minutes = the action starts that many minutes from now (in 20 minutes, in an hour). "
+            "at_time = the action starts at a clock time (at 18:30). "
+            "for_minutes = the action lasts only that long (for half an hour, for 40 minutes), and "
+            "until_time = it lasts until a clock time (until 19:00): when that time is over the tool does the "
+            "opposite by itself. Without delay_minutes and at_time the action starts now. "
+            "Examples: 'turn on the boiler for half an hour' = turn_on, for_minutes 30. "
+            "'turn off the light for an hour' = turn_off, for_minutes 60. "
+            "'turn off the AC in 20 minutes' = turn_off, delay_minutes 20. "
+            "'turn on the light in half an hour, for 40 minutes' = turn_on, delay_minutes 30, for_minutes 40. "
+            "'turn on the AC from 20:00 until 22:00' = turn_on, at_time 20:00, until_time 22:00. "
+            "The tool works up to 24 hours ahead, survives a restart and reports in this chat when each action was "
+            "carried out. Use any other scheduling or timer tool only for commands that are not turning something "
+            "on or off. Never promise a later action unless the call succeeded, and write in your answer the "
+            "times that the tool returned. "
             "Use GetScheduledActions when asked what is scheduled, and CancelScheduledActions to cancel."
         ),
         "text_only": "For now I only understand text messages.",
@@ -50,6 +60,16 @@ TEXTS: dict[str, dict[str, str]] = {
         "truth_still_on": "{name} is still on.",
         "truth_climate_off": "{name} is off: only its temperature was set, it was not turned on.",
         "sched_tomorrow": "tomorrow {time}",
+        "sched_now_done_on": "Turned on {name}.",
+        "sched_now_done_off": "Turned off {name}.",
+        "sched_now_already_on": "{name} was already on.",
+        "sched_now_already_off": "{name} was already off.",
+        "sched_now_sent_on": "Sent the turn-on command to {name}.",
+        "sched_now_sent_off": "Sent the turn-off command to {name}.",
+        "sched_now_failed_on": "Tried to turn on {name}, but it is still off.",
+        "sched_now_failed_off": "Tried to turn off {name}, but it is still on.",
+        "sched_now_error_on": "Could not turn on {name}.",
+        "sched_now_error_off": "Could not turn off {name}.",
         "sched_set_on": "Scheduled: turn on {name} at {time}.",
         "sched_set_off": "Scheduled: turn off {name} at {time}.",
         "sched_none": "Nothing is scheduled.",
@@ -83,11 +103,21 @@ TEXTS: dict[str, dict[str, str]] = {
             "אם שואלים על נושא שלא קשור לבית, אמור בנימוס שאתה עונה רק על הבית."
         ),
         "prompt_schedule": (
-            "כדי להדליק או לכבות מכשיר בזמן מאוחר יותר (עד 24 שעות קדימה) השתמש בכלי ScheduleAction: "
-            "הוא נשמר גם אחרי הפעלה מחדש ומדווח בצ'אט הזה כשהפעולה בוצעה. בכלי תזמון או טיימר אחר השתמש רק "
-            "לפקודות שאינן הדלקה או כיבוי. "
-            "כשמבקשים להדליק משהו לזמן מוגבל (למשל: תדליק את הדוד ל-5 דקות), הדלק אותו עכשיו וגם תזמן את הכיבוי שלו. "
-            "לעולם אל תבטיח פעולה עתידית אם הקריאה לכלי התזמון לא הצליחה, ואת שעת הביצוע קח מהתשובה של הכלי. "
+            "כשבקשה להדליק או לכבות מכשיר כוללת זמן, השתמש בכלי ScheduleAction: פעם אחת, עם הפעולה שביקשו, "
+            "ובלי להפעיל בשביל אותה בקשה כלי הדלקה או כיבוי אחר או סקריפט. "
+            "delay_minutes = הפעולה מתחילה בעוד כך וכך דקות (עוד 20 דקות, בעוד שעה). "
+            "at_time = הפעולה מתחילה בשעה מסוימת (ב-18:30). "
+            "for_minutes = הפעולה נמשכת רק כך וכך דקות (לחצי שעה, למשך 40 דקות), "
+            "ו-until_time = היא נמשכת עד שעה מסוימת (עד 19:00): בסוף הזמן הכלי מבצע לבד את הפעולה ההפוכה. "
+            "בלי delay_minutes ובלי at_time הפעולה מתחילה עכשיו. "
+            "דוגמאות: 'תדליק את הדוד לחצי שעה' = turn_on, for_minutes 30. "
+            "'כבה את האור לשעה' = turn_off, for_minutes 60. "
+            "'כבה את המזגן בעוד 20 דקות' = turn_off, delay_minutes 20. "
+            "'תדליק את האור עוד חצי שעה, למשך 40 דקות' = turn_on, delay_minutes 30, for_minutes 40. "
+            "'תדליק את המזגן מ-20:00 עד 22:00' = turn_on, at_time 20:00, until_time 22:00. "
+            "הכלי עובד עד 24 שעות קדימה, נשמר גם אחרי הפעלה מחדש ומדווח בצ'אט הזה כשכל פעולה בוצעה. "
+            "בכלי תזמון או טיימר אחר השתמש רק לפקודות שאינן הדלקה או כיבוי. "
+            "לעולם אל תבטיח פעולה עתידית אם הקריאה לכלי לא הצליחה, ובתשובה שלך כתוב את השעות שהכלי החזיר. "
             "כששואלים מה מתוזמן השתמש ב-GetScheduledActions, ולביטול ב-CancelScheduledActions."
         ),
         "text_only": "כרגע אני מבין רק הודעות טקסט.",
@@ -118,6 +148,16 @@ TEXTS: dict[str, dict[str, str]] = {
         "truth_still_on": "{name} עדיין דולק.",
         "truth_climate_off": "{name} כבוי: רק הטמפרטורה שלו עודכנה, הוא לא הודלק.",
         "sched_tomorrow": "מחר {time}",
+        "sched_now_done_on": "הדלקתי את {name}.",
+        "sched_now_done_off": "כיביתי את {name}.",
+        "sched_now_already_on": "{name} כבר היה דלוק.",
+        "sched_now_already_off": "{name} כבר היה כבוי.",
+        "sched_now_sent_on": "שלחתי פקודת הדלקה אל {name}.",
+        "sched_now_sent_off": "שלחתי פקודת כיבוי אל {name}.",
+        "sched_now_failed_on": "ניסיתי להדליק את {name}, אבל הוא עדיין כבוי.",
+        "sched_now_failed_off": "ניסיתי לכבות את {name}, אבל הוא עדיין דולק.",
+        "sched_now_error_on": "לא הצלחתי להדליק את {name}.",
+        "sched_now_error_off": "לא הצלחתי לכבות את {name}.",
         "sched_set_on": "תזמנתי הדלקה של {name} לשעה {time}.",
         "sched_set_off": "תזמנתי כיבוי של {name} לשעה {time}.",
         "sched_none": "אין פעולות מתוזמנות.",

@@ -163,18 +163,25 @@ async def test_tool_parameters_can_be_sent_to_an_ai(home):
     assert spec["properties"]["action"]["enum"] == ["turn_on", "turn_off"]
     assert spec["properties"]["delay_minutes"]["type"] == "number"
     assert spec["properties"]["at_time"]["type"] == "string"
-    assert "5 minutes" in tool.description
+    assert spec["properties"]["for_minutes"]["type"] == "number"
+    assert spec["properties"]["until_time"]["type"] == "string"
+    assert "for 30 minutes" in tool.description and "for an hour" in tool.description
 
 
 async def test_boiler_for_five_minutes(home, sent, freezer):
-    """The case from the field: 'turn on the boiler for 5 minutes' must end with the boiler off."""
+    """The case from the field: 'turn on the boiler for 5 minutes' must end with the boiler off.
+
+    Here in two steps (the normal turn-on tool, then a scheduled turn-off); the tests below do it in one call.
+    """
     ctx = whatsapp_turn(home)
     await turn(home, BOILER, True)  # the AI's normal "turn on" tool
     ok, message, data = await call(home, ctx, "ScheduleAction", action="turn_off", name="Boiler", delay_minutes=5)
     assert ok, message
     assert message == "Scheduled: turn off Boiler at 17:45."
     if not LEGACY:
-        assert data["time"] == "17:45" and data["devices"] == ["Boiler"] and data["minutes_from_now"] == 5
+        assert data["devices"] == ["Boiler"] and "now" not in data
+        assert data["scheduled"] == [
+            {"action": "turn_off", "devices": ["Boiler"], "time": "17:45", "minutes_from_now": 5}]
 
     await forward(home, freezer, minutes=4, seconds=50)
     assert home.states.get(BOILER).state == "on"
@@ -187,12 +194,205 @@ async def test_boiler_for_five_minutes(home, sent, freezer):
     assert rt_of(home).scheduler.jobs == {}
 
 
+async def test_on_for_a_limited_time_in_one_call(home, sent, freezer):
+    """'turn on the boiler for half an hour': one call turns it on now and plans the turn-off."""
+    ok, message, data = await call(home, whatsapp_turn(home), "ScheduleAction", action="turn_on", name="Boiler",
+                                   for_minutes=30)
+    assert ok, message
+    assert message == "Turned on Boiler.\nScheduled: turn off Boiler at 18:10."
+    assert home.states.get(BOILER).state == "on"
+    if not LEGACY:
+        assert data["scheduled"] == [
+            {"action": "turn_off", "devices": ["Boiler"], "time": "18:10", "minutes_from_now": 30}]
+        assert data["now"]["action"] == "turn_on" and data["now"]["outcome"] == {"Boiler": "done"}
+        assert data["now"]["targets"] == [{"id": BOILER, "name": "Boiler"}]
+    await forward(home, freezer, minutes=29, seconds=50)
+    assert home.states.get(BOILER).state == "on"
+    assert texts_of(sent) == []
+    await forward(home, freezer, seconds=15)
+    assert home.states.get(BOILER).state == "off"
+    assert texts_of(sent) == ["⏰ As scheduled, I turned off Boiler."]
+    assert rt_of(home).scheduler.jobs == {}
+
+
+async def test_off_for_a_limited_time(home, sent, freezer):
+    """The opposite request, 'turn off the lamp for an hour': off now, on again by itself."""
+    await turn(home, LAMP, True)
+    ok, message, _ = await call(home, whatsapp_turn(home), "ScheduleAction", action="turn_off", name="Lamp",
+                                for_minutes=60)
+    assert ok and message == "Turned off Lamp.\nScheduled: turn on Lamp at 18:40."
+    assert home.states.get(LAMP).state == "off"
+    await forward(home, freezer, minutes=59, seconds=50)
+    assert home.states.get(LAMP).state == "off"
+    await forward(home, freezer, seconds=15)
+    assert home.states.get(LAMP).state == "on"
+    assert texts_of(sent) == ["⏰ As scheduled, I turned on Lamp."]
+
+
+async def test_later_and_for_a_limited_time(home, sent, freezer):
+    """Two kinds of time in one request, 'turn on the lamp in half an hour, for 40 minutes': nothing happens now."""
+    ctx = whatsapp_turn(home)
+    ok, message, data = await call(home, ctx, "ScheduleAction", action="turn_on", name="Lamp", delay_minutes=30,
+                                   for_minutes=40)
+    assert ok and message == "Scheduled: turn on Lamp at 18:10.\nScheduled: turn off Lamp at 18:50."
+    if not LEGACY:
+        assert "now" not in data
+        assert [(x["action"], x["minutes_from_now"]) for x in data["scheduled"]] == [("turn_on", 30), ("turn_off", 70)]
+    assert home.states.get(LAMP).state == "off"
+    assert (await call(home, ctx, "GetScheduledActions"))[1] == (
+        "Scheduled:\nTurn on Lamp at 18:10\nTurn off Lamp at 18:50")
+
+    await forward(home, freezer, minutes=30, seconds=1)
+    assert home.states.get(LAMP).state == "on"
+    assert texts_of(sent) == ["⏰ As scheduled, I turned on Lamp."]
+    await forward(home, freezer, minutes=39)
+    assert home.states.get(LAMP).state == "on"
+    await forward(home, freezer, minutes=1, seconds=1)
+    assert home.states.get(LAMP).state == "off"
+    assert texts_of(sent)[-1] == "⏰ As scheduled, I turned off Lamp."
+    assert rt_of(home).scheduler.jobs == {}
+
+
+async def test_later_and_for_a_limited_time_the_other_way(home, sent, freezer):
+    """'turn off the lamp in 10 minutes, for half an hour'."""
+    await turn(home, LAMP, True)
+    ok, message, _ = await call(home, whatsapp_turn(home), "ScheduleAction", action="turn_off", name="Lamp",
+                                delay_minutes=10, for_minutes=30)
+    assert ok and message == "Scheduled: turn off Lamp at 17:50.\nScheduled: turn on Lamp at 18:20."
+    await forward(home, freezer, minutes=10, seconds=1)
+    assert home.states.get(LAMP).state == "off"
+    await forward(home, freezer, minutes=30)
+    assert home.states.get(LAMP).state == "on"
+    assert texts_of(sent) == ["⏰ As scheduled, I turned off Lamp.", "⏰ As scheduled, I turned on Lamp."]
+
+
+async def test_clock_time_and_length_count_from_the_start(home, sent, freezer):
+    """Asked at 17:40: 'on at 17:00 for an hour' is tomorrow 17:00 to 18:00, never an 'off' today at 18:00."""
+    ok, message, _ = await call(home, whatsapp_turn(home), "ScheduleAction", action="turn_on", name="Lamp",
+                                at_time="17:00", for_minutes=60)
+    assert ok and message == ("Scheduled: turn on Lamp at tomorrow 17:00.\n"
+                              "Scheduled: turn off Lamp at tomorrow 18:00.")
+    on_job, off_job = rt_of(home).scheduler.pending(SENDER)
+    assert (on_job.action, off_job.action) == ("turn_on", "turn_off")
+    assert off_job.due - on_job.due == 3600
+    await forward(home, freezer, hours=1)  # today 18:40: nothing happened
+    assert texts_of(sent) == [] and len(rt_of(home).scheduler.jobs) == 2
+
+
+async def test_on_until_a_clock_time(home, sent, freezer):
+    """'turn on the boiler until 19:00': on now, off at 19:00."""
+    ok, message, _ = await call(home, whatsapp_turn(home), "ScheduleAction", action="turn_on", name="Boiler",
+                                until_time="19:00")
+    assert ok and message == "Turned on Boiler.\nScheduled: turn off Boiler at 19:00."
+    assert home.states.get(BOILER).state == "on"
+    await forward(home, freezer, hours=1, minutes=19)  # 18:59
+    assert home.states.get(BOILER).state == "on"
+    await forward(home, freezer, minutes=1)
+    assert home.states.get(BOILER).state == "off"
+    assert texts_of(sent) == ["⏰ As scheduled, I turned off Boiler."]
+
+
+async def test_from_a_clock_time_until_a_clock_time(home, sent, freezer):
+    """'turn on the lamp from 20:00 until 22:00'."""
+    ok, message, _ = await call(home, whatsapp_turn(home), "ScheduleAction", action="turn_on", name="Lamp",
+                                at_time="20:00", until_time="22:00")
+    assert ok and message == "Scheduled: turn on Lamp at 20:00.\nScheduled: turn off Lamp at 22:00."
+    assert home.states.get(LAMP).state == "off"
+    await forward(home, freezer, hours=2, minutes=20)  # 20:00:20
+    assert home.states.get(LAMP).state == "on"
+    await forward(home, freezer, hours=2)
+    assert home.states.get(LAMP).state == "off"
+    assert texts_of(sent) == ["⏰ As scheduled, I turned on Lamp.", "⏰ As scheduled, I turned off Lamp."]
+
+
+async def test_group_turned_off_for_a_while_brings_back_only_what_was_on(home, sent, freezer):
+    """'turn off everything in the den for 15 minutes': a device that was off before is not turned on afterwards."""
+    from homeassistant.helpers import area_registry as ar, entity_registry as er
+
+    den = ar.async_get(home).async_create("Den")
+    for entity_id in (BOILER, LAMP):
+        er.async_get(home).async_update_entity(entity_id, area_id=den.id)
+    await turn(home, BOILER, True)  # the lamp stays off
+    ok, message, _ = await call(home, whatsapp_turn(home), "ScheduleAction", action="turn_off", area="Den",
+                                domain="input_boolean", for_minutes=15)
+    assert ok and message == "Turned off Boiler.\nLamp was already off.\nScheduled: turn on Boiler at 17:55."
+    await forward(home, freezer, minutes=15, seconds=1)
+    assert (home.states.get(BOILER).state, home.states.get(LAMP).state) == ("on", "off")
+    assert texts_of(sent) == ["⏰ As scheduled, I turned on Boiler."]
+
+    # the other direction is the safe one: after "on for a while" everything is turned off
+    await turn(home, BOILER, True)
+    await turn(home, LAMP, False)
+    ok, message, _ = await call(home, whatsapp_turn(home), "ScheduleAction", action="turn_on", area="Den",
+                                domain="input_boolean", for_minutes=15)
+    assert ok and "was already on" in message and "Turned on Lamp." in message
+    await forward(home, freezer, minutes=15, seconds=1)
+    assert (home.states.get(BOILER).state, home.states.get(LAMP).state) == ("off", "off")
+
+
+async def test_turned_off_for_a_while_when_it_was_already_off(home, sent, freezer):
+    """One named device that was off already: it was asked for by name, so it is still turned on afterwards."""
+    ok, message, _ = await call(home, whatsapp_turn(home), "ScheduleAction", action="turn_off", name="Lamp",
+                                for_minutes=20)
+    assert ok and message == "Lamp was already off.\nScheduled: turn on Lamp at 18:00."
+    await forward(home, freezer, minutes=20, seconds=1)
+    assert home.states.get(LAMP).state == "on"
+
+
+async def test_limited_time_when_it_was_already_on(home, sent, freezer):
+    await turn(home, BOILER, True)
+    ok, message, _ = await call(home, whatsapp_turn(home), "ScheduleAction", action="turn_on", name="Boiler",
+                                for_minutes=10)
+    assert ok and message == "Boiler was already on.\nScheduled: turn off Boiler at 17:50."
+    await forward(home, freezer, minutes=10, seconds=1)
+    assert home.states.get(BOILER).state == "off"
+
+
+async def test_limited_time_again_replaces_the_earlier_turn_off(home, sent, freezer):
+    ctx = whatsapp_turn(home)
+    await call(home, ctx, "ScheduleAction", action="turn_on", name="Boiler", for_minutes=30)
+    await forward(home, freezer, minutes=10)
+    ok, message, _ = await call(home, ctx, "ScheduleAction", action="turn_on", name="Boiler", for_minutes=60)
+    assert ok and message == "Boiler was already on.\nScheduled: turn off Boiler at 18:50."
+    assert len(rt_of(home).scheduler.jobs) == 1
+    await forward(home, freezer, minutes=25)  # 18:15: the first turn-off (18:10) is gone
+    assert home.states.get(BOILER).state == "on"
+    await forward(home, freezer, minutes=36)
+    assert home.states.get(BOILER).state == "off"
+    assert len(texts_of(sent)) == 1
+
+
+async def test_nothing_is_scheduled_when_the_device_cannot_be_switched_now(home, sent, freezer):
+    with patch("homeassistant.core.ServiceRegistry.async_call", side_effect=HomeAssistantError("boom")):
+        ok, error, _ = await call(home, whatsapp_turn(home), "ScheduleAction", action="turn_on", name="Boiler",
+                                  for_minutes=10)
+    assert not ok and "Nothing was scheduled" in error
+    assert home.states.get(BOILER).state == "off"
+    assert rt_of(home).scheduler.jobs == {}
+
+
+async def test_zero_means_the_field_is_not_used(home, sent, freezer):
+    """Some AI models fill the numbers they do not need with 0."""
+    ctx = whatsapp_turn(home)
+    ok, message, _ = await call(home, ctx, "ScheduleAction", action="turn_on", name="Boiler", delay_minutes=0,
+                                for_minutes=10)
+    assert ok and message == "Turned on Boiler.\nScheduled: turn off Boiler at 17:50."
+    ok, message, _ = await call(home, ctx, "ScheduleAction", action="turn_on", name="Lamp", delay_minutes=5,
+                                for_minutes=0)
+    assert ok and message == "Scheduled: turn on Lamp at 17:45."
+    assert home.states.get(LAMP).state == "off"
+
+
 async def test_action_runs_as_the_person_who_asked(home, freezer):
     events = []
     home.bus.async_listen("state_changed", lambda e: events.append(e) if e.data["entity_id"] == BOILER else None)
     await call(home, whatsapp_turn(home), "ScheduleAction", action="turn_on", name="Boiler", delay_minutes=2)
     await forward(home, freezer, minutes=2, seconds=1)
     assert home.states.get(BOILER).state == "on"
+    assert events[-1].context.user_id == home.user_id
+    # and so does the part of a "for N minutes" request that happens right away
+    await call(home, whatsapp_turn(home), "ScheduleAction", action="turn_off", name="Boiler", for_minutes=5)
+    assert home.states.get(BOILER).state == "off"
     assert events[-1].context.user_id == home.user_id
 
 
@@ -219,6 +419,11 @@ async def test_device_that_is_not_exposed_is_refused(home):
     {"action": "turn_off", "name": "Boiler"},  # no time
     {"action": "turn_off", "name": "Boiler", "delay_minutes": 5, "at_time": "18:00"},  # two times
     {"action": "turn_off", "name": "Boiler", "delay_minutes": 5000},  # more than a day
+    {"action": "turn_on", "name": "Boiler", "for_minutes": 5000},
+    {"action": "turn_on", "name": "Boiler", "for_minutes": 30, "until_time": "19:00"},  # two ends
+    {"action": "turn_on", "name": "Boiler", "until_time": "later"},
+    {"action": "turn_on", "name": "Boiler", "delay_minutes": 0},  # "now" without a length: not for this tool
+    {"action": "turn_on", "name": "Hidden", "for_minutes": 5},  # not exposed to the assistant
     {"action": "turn_off", "name": "Boiler", "at_time": "soon"},
     {"action": "turn_off", "delay_minutes": 5},  # no device
     {"action": "turn_off", "area": "Kitchen", "delay_minutes": 5},  # a whole area needs a device type
@@ -227,6 +432,7 @@ async def test_requests_that_cannot_be_scheduled(home, args):
     ok, error, _ = await call(home, whatsapp_turn(home), "ScheduleAction", **args)
     assert not ok and error
     assert rt_of(home).scheduler.jobs == {}
+    assert {home.states.get(e).state for e in (BOILER, LAMP, HIDDEN)} == {"off"}  # and nothing was switched
 
 
 async def test_same_request_again_replaces_the_earlier_one(home, sent, freezer):
@@ -386,6 +592,7 @@ class ScriptedAgent(conversation.ConversationEntity):
         self.tools: list[str] = []
         self.prompt = ""
         self.die_after_tools = False
+        self.one_call = False  # the whole "for 5 minutes" request as one ScheduleAction call
 
     @property
     def supported_languages(self):
@@ -401,6 +608,9 @@ class ScriptedAgent(conversation.ConversationEntity):
         calls = [llm.ToolInput(tool_name=turn_on, tool_args={"name": "Boiler"}),
                  llm.ToolInput(tool_name=schedule_tool,
                                tool_args={"action": "turn_off", "name": "Boiler", "delay_minutes": 5})]
+        if self.one_call:
+            calls = [llm.ToolInput(tool_name=schedule_tool,
+                                   tool_args={"action": "turn_on", "name": "Boiler", "for_minutes": 5})]
         async for _ in chat_log.async_add_assistant_content(
                 conversation.AssistantContent(agent_id=self.entity_id, content=None, tool_calls=calls)):
             pass
@@ -473,5 +683,44 @@ async def test_agent_dies_after_scheduling(home, agent, sent, freezer):
         assert "Scheduled: turn off Boiler at 17:45." in reply, reply
     else:
         assert reply == "The AI service is busy right now and I could not answer. Please try again in a minute."
+    await forward(home, freezer, minutes=5, seconds=1)
+    assert home.states.get(BOILER).state == "off"
+
+
+async def test_agent_turn_one_call_for_five_minutes(home, agent, sent, freezer):
+    agent.one_call = True
+    await bridge.handle_message(home, rt_of(home), incoming("turn on the boiler for 5 minutes"))
+    assert "for_minutes" in agent.prompt
+    assert home.states.get(BOILER).state == "on"
+    assert texts_of(sent) == ["The boiler is on and will turn off at 17:45."]  # nothing to correct
+    await forward(home, freezer, minutes=5, seconds=1)
+    assert home.states.get(BOILER).state == "off"
+    assert texts_of(sent)[-1] == "⏰ As scheduled, I turned off Boiler."
+
+
+async def test_agent_turn_one_call_when_the_boiler_was_already_on(home, agent, sent, freezer):
+    """The truth check adds 'already on' under the AI's answer and keeps the answer: the schedule is real news."""
+    agent.one_call = True
+    await turn(home, BOILER, True)
+    await bridge.handle_message(home, rt_of(home), incoming("turn on the boiler for 5 minutes"))
+    expected = "The boiler is on and will turn off at 17:45."
+    if not LEGACY:  # older versions hand the bridge only the tool's text, so there the AI's answer stands alone
+        expected += "\n\nChecked against the devices:\nBoiler was already on, nothing was changed."
+    assert texts_of(sent) == [expected]
+    assert len(rt_of(home).scheduler.jobs) == 1
+
+
+async def test_agent_dies_after_one_call(home, agent, sent, freezer):
+    """Same as above for the one-call form: the boiler is on, exactly one turn-off is planned, and it happens."""
+    from homeassistant.components.conversation.chat_log import ChatLog
+
+    agent.one_call = True
+    agent.die_after_tools = True
+    await bridge.handle_message(home, rt_of(home), incoming("turn on the boiler for 5 minutes"))
+    assert home.states.get(BOILER).state == "on"
+    assert len(rt_of(home).scheduler.jobs) == 1
+    (reply,) = texts_of(sent)
+    if "turn_start" in {f.name for f in fields(ChatLog)}:
+        assert "Turned on Boiler." in reply and "Scheduled: turn off Boiler at 17:45." in reply, reply
     await forward(home, freezer, minutes=5, seconds=1)
     assert home.states.get(BOILER).state == "off"

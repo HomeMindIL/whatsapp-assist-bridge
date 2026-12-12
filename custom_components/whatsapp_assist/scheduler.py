@@ -30,17 +30,27 @@ from .const import DOMAIN
 
 _LOGGER = logging.getLogger(__name__)
 
-VERIFY_WAIT = 3  # seconds for local devices to report their new state
+VERIFY_WAIT = 3  # seconds, at most, for local devices to report their new state
+VERIFY_STEP = 0.5
 OVERDUE_WAIT = 30  # seconds after start before a job whose time passed while Home Assistant was down
 SLOW_DOMAINS = ("climate",)  # cloud ACs can take a minute: never claim "still on" for them
 
 SCHEDULE_DESCRIPTION = (
-    "Turn a device on or off LATER: after a number of minutes (delay_minutes) or at a clock time (at_time), "
-    "up to 24 hours ahead. Use it whenever the user wants something to happen later or only for a limited time. "
-    "Example: 'turn on the boiler for 5 minutes' = turn the boiler on now with the normal tool, then call this "
-    "tool with action turn_off and delay_minutes 5. The result gives the exact time. The user gets a WhatsApp "
-    "message when the action is carried out. Scheduling the same action for the same device again replaces "
-    "the earlier one."
+    "Turn a device on or off when the request includes a time: later, for a limited time, or both. "
+    "Call it once per request, with the action the user asked for, and do not call another on/off tool for "
+    "that request. delay_minutes or at_time = when the action starts; leave both out and it starts now. "
+    "for_minutes (a length) or until_time (a clock time) = when it ends: then the opposite action is carried "
+    "out automatically. "
+    "Examples: 'turn on the boiler for 30 minutes' -> action turn_on, for_minutes 30. "
+    "'turn off the light for an hour' -> action turn_off, for_minutes 60. "
+    "'turn off the AC in 20 minutes' -> action turn_off, delay_minutes 20. "
+    "'turn on the light in 30 minutes, for 40 minutes' -> action turn_on, delay_minutes 30, for_minutes 40. "
+    "'turn on the heater at 06:30 for an hour' -> action turn_on, at_time 06:30, for_minutes 60. "
+    "'turn on the boiler until 19:00' -> action turn_on, until_time 19:00. "
+    "'turn on the AC from 20:00 until 22:00' -> action turn_on, at_time 20:00, until_time 22:00. "
+    "Up to 24 hours ahead. The result says what was done now and gives the exact times of what was scheduled. "
+    "The user gets a WhatsApp message when each scheduled action is carried out. Scheduling the same action "
+    "for the same device again replaces the earlier one."
 )
 LIST_DESCRIPTION = "List the user's scheduled on/off actions that were not carried out yet."
 CANCEL_DESCRIPTION = (
@@ -57,9 +67,20 @@ def schedule_fields(v: Any) -> dict:
         v.Optional("area", description="Area name. Only together with domain, for all such devices in the area"): str,
         v.Optional("domain", description="Device type. Usually leave it out and pass just the name"):
             v.In(list(schedule.DOMAINS)),
-        v.Optional("delay_minutes", description="Minutes from now, for example 5, or 120 for two hours"):
+        v.Optional("delay_minutes", description="The action starts this many minutes from now, for example 5, "
+                                                "or 120 for 'in two hours'. Leave out to start now"):
             v.Coerce(float),
-        v.Optional("at_time", description="24-hour clock time HH:MM, for example 06:30: the next time the clock shows it"):
+        v.Optional("at_time", description="The action starts at this 24-hour clock time HH:MM, for example 06:30: "
+                                          "the next time the clock shows it"):
+            str,
+        v.Optional("for_minutes", description="Only for 'for N minutes / for an hour' requests: how many minutes "
+                                              "the device stays on (turn_on) or off (turn_off). After that the "
+                                              "opposite action is carried out automatically. Leave out when the "
+                                              "device should simply stay that way"):
+            v.Coerce(float),
+        v.Optional("until_time", description="Only for 'until HH:MM' requests, instead of for_minutes: the 24-hour "
+                                             "clock time at which the opposite action is carried out "
+                                             "automatically, for example 19:00"):
             str,
     }
 
@@ -163,39 +184,45 @@ class Scheduler:
             _LOGGER.exception("WhatsApp: scheduled %s of %s failed", job.action, job.entity_ids)
 
     async def _carry_out(self, job: schedule.Job) -> str:
-        hass, t, now = self.hass, self._texts(), time.time()
+        t, now = self._texts(), time.time()
         if schedule.late_decision(job.action, job.due, now) == "skip":
             clock = dt_util.as_local(dt_util.utc_from_timestamp(job.due)).strftime("%H:%M")
             return schedule.missed_text(job.names, clock, t)
+        results = await self.async_switch(job.action, job.entity_ids, job.names, job.user_id)
+        return schedule.outcome_text(job.action, results, now - job.due > schedule.LATE_SECONDS, t)
 
-        want_on = job.action == "turn_on"
+    async def async_switch(self, action: str, entity_ids: list[str], names: list[str],
+                           user_id: str) -> list[tuple[str, str]]:
+        """Turn the devices on or off now and check what really happened: [(device name, outcome)]."""
+        hass = self.hass
+        want_on = action == "turn_on"
 
         def is_on(entity_id: str) -> bool | None:
             st = hass.states.get(entity_id)
             return truth._is_on(entity_id.split(".", 1)[0], st.state if st else None)  # noqa: SLF001
 
         # Checked again now: a device that was removed, or is no longer exposed to Assist, is not touched.
-        allowed = [e for e in job.entity_ids
+        allowed = [e for e in entity_ids
                    if hass.states.get(e) is not None and async_should_expose(hass, "conversation", e)]
-        before = {e: is_on(e) for e in job.entity_ids}
+        before = {e: is_on(e) for e in entity_ids}
         failed = False
         if allowed:
             try:
                 # as the person who asked: their Home Assistant permissions apply, and the logbook shows who did it
-                await hass.services.async_call("homeassistant", job.action, {"entity_id": allowed},
-                                               blocking=True, context=Context(user_id=job.user_id))
+                await hass.services.async_call("homeassistant", action, {"entity_id": allowed},
+                                               blocking=True, context=Context(user_id=user_id))
             except Exception as err:  # noqa: BLE001
                 failed = True
-                _LOGGER.warning("WhatsApp: scheduled %s of %s raised %s: %s", job.action, allowed,
-                                type(err).__name__, err)
-            if not failed and any(before[e] is not want_on for e in allowed):
-                await asyncio.sleep(VERIFY_WAIT)
-        results = [
+                _LOGGER.warning("WhatsApp: %s of %s raised %s: %s", action, allowed, type(err).__name__, err)
+            waited = 0.0  # most devices report at once; only a slow or stuck one uses the whole wait
+            while not failed and waited < VERIFY_WAIT and any(is_on(e) is not want_on for e in allowed):
+                await asyncio.sleep(VERIFY_STEP)
+                waited += VERIFY_STEP
+        return [
             (name, schedule.outcome(want_on, before[e], is_on(e), failed or e not in allowed,
                                     e.split(".", 1)[0] in SLOW_DOMAINS))
-            for e, name in zip(job.entity_ids, job.names)
+            for e, name in zip(entity_ids, names)
         ]
-        return schedule.outcome_text(job.action, results, now - job.due > schedule.LATE_SECONDS, t)
 
 
 # ---------------------------------------------------------------- the logic of the AI tools
@@ -247,8 +274,8 @@ def _match(hass: HomeAssistant, name: str | None, area: str | None, domain: str 
         return [], f"More than one device is called {name}. Ask the user which one (for example by its area)."
     if reason == intent.MatchFailedReason.INVALID_AREA:
         return [], f"There is no area called {area}."
-    return [], (f"No matching device is exposed to the assistant. Scheduling works for {SUPPORTED}. "
-                "Tell the user it could not be scheduled; do not pretend it was.")
+    return [], ("No matching device is exposed to the assistant, so nothing was switched and nothing was scheduled. "
+                f"This tool works for {SUPPORTED}. Tell the user it could not be scheduled; do not pretend it was.")
 
 
 async def tool_schedule(hass: HomeAssistant, context: Context | None, args: dict[str, Any],
@@ -267,7 +294,8 @@ async def tool_schedule(hass: HomeAssistant, context: Context | None, args: dict
         return _fail("Pass the device name (or an area together with a domain).")
     now = dt_util.now()
     try:
-        due = schedule.parse_when(args.get("delay_minutes"), args.get("at_time"), now)
+        start, end = schedule.plan(args.get("delay_minutes"), args.get("at_time"), args.get("for_minutes"),
+                                   args.get("until_time"), now)
     except schedule.ScheduleError as err:
         return _fail(str(err))
     states, error = _match(hass, name, area, domain, assistant)
@@ -277,18 +305,44 @@ async def tool_schedule(hass: HomeAssistant, context: Context | None, args: dict
         return _fail("Too many devices match. Ask the user to name one device." if states else
                      f"No matching device. Scheduling works for {SUPPORTED}.")
     ent_reg = er.async_get(hass)
-    job = schedule.Job(
-        id=secrets.token_hex(6), sender=sender, user_id=user_id, action=action,
-        entity_ids=[s.entity_id for s in states], names=[_display_name(ent_reg, s) for s in states],
-        due=due.timestamp(), created=time.time())
+    entity_ids = [s.entity_id for s in states]
+    names = [_display_name(ent_reg, s) for s in states]
+    # what happens later: the action itself (unless it starts now) and, for a limited time, its opposite
+    steps = ([(action, start)] if start is not None else []) + (
+        [(schedule.opposite(action), end)] if end is not None else [])
+    jobs = [schedule.Job(id=secrets.token_hex(6), sender=sender, user_id=user_id, action=act,
+                         entity_ids=list(entity_ids), names=list(names), due=due.timestamp(), created=time.time())
+            for act, due in steps]
     scheduler: Scheduler = rt.scheduler
-    if (not any(old.same_target(job) for old in scheduler.jobs.values())
-            and len(scheduler.pending(sender)) >= schedule.MAX_PENDING):
+    added = sum(1 for job in jobs if not any(old.same_target(job) for old in scheduler.jobs.values()))
+    if added and len(scheduler.pending(sender)) + added > schedule.MAX_PENDING:
         return _fail("Too many actions are already scheduled. Cancel some first.")
-    replaced = await scheduler.async_add(job)
-    when = schedule.when_text(due, now, rt.t)
-    return _ok(schedule.set_text(action, job.names, when, rt.t), action=action, devices=job.names, time=when,
-               minutes_from_now=round((due - now).total_seconds() / 60, 1), replaced_earlier_schedule=replaced)
+
+    lines: list[str] = []
+    extra: dict[str, Any] = {}
+    if start is None:  # "for N minutes" / "until HH:MM" without a start time: the action itself happens now
+        results = await scheduler.async_switch(action, entity_ids, names, user_id)
+        if all(o == "error" for _, o in results):
+            return _fail(f"Could not {action.replace('_', ' ')} {', '.join(names)}: Home Assistant refused the "
+                         "command or the device is not available. Nothing was scheduled. Tell the user.")
+        lines.append(schedule.now_text(action, results, rt.t))
+        back = [i for i, (_, o) in enumerate(results) if o != "already"]
+        if action == "turn_off" and 0 < len(back) < len(results):
+            # several devices, some were off before: only what was really turned off comes back on
+            for job in jobs:
+                job.entity_ids, job.names = [entity_ids[i] for i in back], [names[i] for i in back]
+        # "now" is read by the truth check (truth.py), like the result of the built-in on/off tools
+        extra["now"] = {"action": action, "outcome": {n: o for n, o in results},
+                        "targets": [{"id": e, "name": n} for e, n in zip(entity_ids, names)]}
+    replaced = False
+    scheduled = []
+    for job, (act, due) in zip(jobs, steps):
+        replaced = await scheduler.async_add(job) or replaced
+        when = schedule.when_text(due, now, rt.t)
+        lines.append(schedule.set_text(act, job.names, when, rt.t))
+        scheduled.append({"action": act, "devices": job.names, "time": when,
+                          "minutes_from_now": round((due - now).total_seconds() / 60, 1)})
+    return _ok("\n".join(lines), devices=names, scheduled=scheduled, replaced_earlier_schedule=replaced, **extra)
 
 
 def _describe(rt: Any, jobs: list[schedule.Job]) -> list[tuple[str, list[str], str]]:

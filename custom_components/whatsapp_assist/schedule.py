@@ -4,6 +4,14 @@ The built-in Assist tools act now; they cannot do something later. So "turn the 
 ended with a boiler that stayed on. The bridge gives the AI its own tool for that: it turns a device on
 or off at a later time (in N minutes, or at HH:MM), keeps the job across restarts and reports in the
 WhatsApp chat what really happened when the time came. The Home Assistant side is in scheduler.py.
+
+One call of the tool describes a whole request, in the words people use:
+  "turn on the boiler for half an hour"          -> turn_on, for 30        = on now, off in 30 minutes
+  "turn off the light for an hour"               -> turn_off, for 60       = off now, on again in an hour
+  "turn off the AC in 20 minutes"                -> turn_off, delay 20     = off in 20 minutes
+  "turn on the light in half an hour, for 40"    -> turn_on, delay 30, for 40 = on in 30 minutes, off in 70
+  "turn on the heater from 20:00 until 22:00"    -> turn_on, at 20:00, until 22:00
+So the AI never has to remember a second step or add times up: the opposite action is planned here.
 """
 from __future__ import annotations
 
@@ -71,7 +79,12 @@ def parse_when(delay_minutes: object, at_time: object, now: datetime) -> datetim
         if not 0 < minutes <= MAX_DELAY_MINUTES:
             raise ScheduleError("delay_minutes must be more than 0 and at most 1440 (24 hours).")
         return now + timedelta(minutes=minutes)
-    parts = str(at_time).strip().split(":")
+    return _clock(at_time, now, "at_time")
+
+
+def _clock(value: object, after: datetime, label: str) -> datetime:
+    """'HH:MM' -> the next time the clock shows it after `after`."""
+    parts = str(value).strip().split(":")
     try:
         if len(parts) not in (2, 3):
             raise ValueError
@@ -79,11 +92,56 @@ def parse_when(delay_minutes: object, at_time: object, now: datetime) -> datetim
         if not (0 <= hour <= 23 and 0 <= minute <= 59):
             raise ValueError
     except ValueError:
-        raise ScheduleError("at_time must be a 24-hour clock time such as 06:30 or 18:05.") from None
-    due = now.replace(hour=hour, minute=minute, second=0, microsecond=0)
-    if due <= now:
+        raise ScheduleError(f"{label} must be a 24-hour clock time such as 06:30 or 18:05.") from None
+    due = after.replace(hour=hour, minute=minute, second=0, microsecond=0)
+    if due <= after:
         due += timedelta(days=1)
     return due
+
+
+def opposite(action: str) -> str:
+    return "turn_off" if action == "turn_on" else "turn_on"
+
+
+def _minutes(value: object, label: str) -> float | None:
+    """A number of minutes, or None when the AI left it out (some models send 0 or "" for "not used")."""
+    if value in (None, ""):
+        return None
+    try:
+        minutes = float(value)  # type: ignore[arg-type]
+    except (TypeError, ValueError):
+        raise ScheduleError(f"{label} must be a number of minutes.") from None
+    if minutes == 0:
+        return None
+    if not 0 < minutes <= MAX_DELAY_MINUTES:
+        raise ScheduleError(f"{label} must be more than 0 and at most 1440 (24 hours).")
+    return minutes
+
+
+def plan(delay_minutes: object, at_time: object, for_minutes: object, until_time: object,
+         now: datetime) -> tuple[datetime | None, datetime | None]:
+    """(when the action starts, when the opposite action follows).
+
+    start None = right now (only together with an end). end None = the device stays that way.
+    The end is counted from the start, so "at 23:30 for an hour" ends at 00:30 of the next day,
+    "at 09:00 for two hours", asked at 10:00, ends tomorrow at 11:00 and not today, and
+    "from 22:00 until 06:00" ends on the morning after that 22:00.
+    """
+    delay = _minutes(delay_minutes, "delay_minutes")
+    length = _minutes(for_minutes, "for_minutes")
+    until = until_time not in (None, "")
+    if length is not None and until:
+        raise ScheduleError("Pass only one of for_minutes or until_time.")
+    if delay is None and at_time in (None, ""):
+        if length is None and not until:
+            raise ScheduleError("Pass when the action should start (delay_minutes or at_time), "
+                                "how long it should last (for_minutes or until_time), or both.")
+        start = None
+    else:
+        start = parse_when(delay, at_time, now)
+    if until:
+        return start, _clock(until_time, start or now, "until_time")
+    return start, ((start or now) + timedelta(minutes=length) if length is not None else None)
 
 
 def late_decision(action: str, due: float, now: float) -> str:
@@ -140,6 +198,17 @@ def outcome_text(action: str, results: list[tuple[str, str]], late: bool, t: dic
             lines.append(t[f"sched_{kind}_{suffix}"].format(name=", ".join(names)))
     if late and lines:
         lines.append(t["sched_late"])
+    return "\n".join(lines)
+
+
+def now_text(action: str, results: list[tuple[str, str]], t: dict[str, str]) -> str:
+    """results = [(device name, outcome)] of an action carried out right away -> what to tell the user."""
+    suffix = "on" if action == "turn_on" else "off"
+    lines = []
+    for kind in ("done", "already", "sent", "failed", "error"):
+        names = [n for n, o in results if o == kind]
+        if names:
+            lines.append(t[f"sched_now_{kind}_{suffix}"].format(name=", ".join(names)))
     return "\n".join(lines)
 
 

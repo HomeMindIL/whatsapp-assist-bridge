@@ -35,6 +35,76 @@ def test_bad_times_are_refused(delay, at):
         schedule.parse_when(delay, at, NOW)
 
 
+def test_plan_of_a_whole_request():
+    def m(minutes):
+        return NOW + timedelta(minutes=minutes)
+
+    assert schedule.plan(None, None, 30, None, NOW) == (None, m(30))  # on for half an hour: now, and the opposite in 30
+    assert schedule.plan(20, None, None, None, NOW) == (m(20), None)  # in 20 minutes, and it stays that way
+    assert schedule.plan(30, None, 40, None, NOW) == (m(30), m(70))  # in half an hour, for 40 minutes
+    start, end = schedule.plan(None, "23:30", 60, None, NOW)  # over midnight
+    assert (start.hour, start.minute, end.hour, end.minute, end - start) == (23, 30, 0, 30, timedelta(hours=1))
+    start, end = schedule.plan(None, "17:00", 120, None, NOW)  # 17:00 has passed today: both are tomorrow
+    assert start.date() == end.date() == (NOW + timedelta(days=1)).date() and end - start == timedelta(hours=2)
+    # 0 or "" = the AI did not use that field
+    assert schedule.plan(0, "", 30, "", NOW) == (None, m(30))
+    assert schedule.plan("20", None, 0, None, NOW) == (m(20), None)
+    assert schedule.opposite("turn_on") == "turn_off" and schedule.opposite("turn_off") == "turn_on"
+
+
+def test_plan_that_ends_at_a_clock_time():
+    def at(hour, minute, days=0):
+        return (NOW + timedelta(days=days)).replace(hour=hour, minute=minute, second=0)
+
+    assert schedule.plan(None, None, None, "19:00", NOW) == (None, at(19, 0))  # on until 19:00: now, off at 19:00
+    assert schedule.plan(None, None, None, "06:00", NOW) == (None, at(6, 0, 1))  # until tomorrow morning
+    assert schedule.plan(None, "20:00", None, "22:00", NOW) == (at(20, 0), at(22, 0))  # from 20:00 until 22:00
+    assert schedule.plan(None, "22:00", None, "06:00", NOW) == (at(22, 0), at(6, 0, 1))  # over the night
+    # 09:00 has passed today, so the start is tomorrow and the end is after that start, never today at 11:00
+    assert schedule.plan(None, "09:00", None, "11:00", NOW) == (at(9, 0, 1), at(11, 0, 1))
+    start, end = schedule.plan(30, None, None, "19:00", NOW)  # in half an hour, until 19:00
+    assert (start, end) == (NOW + timedelta(minutes=30), at(19, 0))
+
+
+@pytest.mark.parametrize(("delay", "at", "length", "until"), [
+    (None, None, None, None), (0, None, 0, ""), (0, "", None, None), (5, "18:00", 10, None), (None, None, -5, None),
+    (None, None, 1441, None), (10, None, "long", None), (None, "soon", 10, None), (float("nan"), None, 10, None),
+    (-1, None, 10, None), (None, None, 30, "19:00"), (None, None, None, "seven"), (10, None, None, "25:00"),
+])
+def test_plans_that_are_refused(delay, at, length, until):
+    with pytest.raises(schedule.ScheduleError):
+        schedule.plan(delay, at, length, until, NOW)
+
+
+def test_text_of_what_was_done_right_away():
+    assert schedule.now_text("turn_on", [("Boiler", "done")], EN) == "Turned on Boiler."
+    assert schedule.now_text("turn_off", [("Lamp", "already"), ("Fan", "failed"), ("Bed", "already")], EN) == (
+        "Lamp, Bed was already off.\nTried to turn off Fan, but it is still on.")
+    assert schedule.now_text("turn_on", [("דוד", "done")], HE) == "הדלקתי את דוד."
+    for kind in ("done", "already", "sent", "failed", "error"):
+        for action in schedule.ACTIONS:
+            assert schedule.now_text(action, [("X", kind)], HE) and schedule.now_text(action, [("X", kind)], EN)
+
+
+def test_truth_check_reads_what_the_bridge_tool_did_right_away():
+    from custom_components.whatsapp_assist import truth
+
+    tool = "whatsapp_assist__ScheduleAction"
+    res = {"success": True, "now": {"action": "turn_on", "targets": [{"id": "switch.boiler", "name": "Boiler"}]}}
+    notes, all_noop = truth.truth_notes([(tool, res)], {"switch.boiler": "on"}, {"switch.boiler": "on"}, EN)
+    # "already on" is said, but the answer is kept: the turn-off that was scheduled is real news
+    assert notes == [EN["truth_already_on"].format(name="Boiler")] and all_noop is False
+    notes, _ = truth.truth_notes([(tool, res)], {"switch.boiler": "off"}, {"switch.boiler": "off"}, EN)
+    assert notes == [EN["truth_still_off"].format(name="Boiler")]
+    assert truth.truth_notes([(tool, res)], {"switch.boiler": "off"}, {"switch.boiler": "on"}, EN) == ([], False)
+    # scheduled for later only: nothing to compare now
+    assert truth.truth_notes([(tool, {"success": True})], {}, {}, EN) == ([], False)
+    # the built-in tool keeps its meaning: everything was already on -> the note replaces the answer
+    builtin = {"data": {"success": [{"type": "entity", "id": "switch.boiler", "name": "Boiler"}]}}
+    assert truth.truth_notes([("intent__HassTurnOn", builtin)], {"switch.boiler": "on"}, {"switch.boiler": "on"},
+                             EN)[1] is True
+
+
 def test_late_jobs():
     due = 1_000_000.0
     assert schedule.late_decision("turn_off", due, due + 6 * 3600) == "run"  # a boiler is never left on

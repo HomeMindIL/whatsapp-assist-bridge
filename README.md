@@ -21,7 +21,8 @@ devices in plain language, from anywhere.
   setting an AC's temperature, because Home Assistant reports that the command was sent, not what the device did. The bridge
   compares the device states before and after each answer and tells the user what really happened ("the heater was already
   off, nothing was changed", "the AC is off: only its temperature was set"). It uses each device's first alias as its name.
-- **Do it later**: "turn the boiler on for 5 minutes", "turn off the AC in an hour", "turn on the boiler at 06:00".
+- **Do it later, or only for a while**: "turn the boiler on for 5 minutes", "turn off the light for an hour",
+  "turn off the AC in an hour", "turn on the light in half an hour, for 40 minutes".
   The built-in Assist tools can only act right now, so an AI would turn the boiler on and never turn it off. The bridge gives
   the AI its own scheduling tool, keeps the schedule across restarts, and reports in the chat what really happened when
   the time came. See [Scheduled actions](#scheduled-actions).
@@ -117,13 +118,23 @@ The one-time actions `register_number`, `subscribe_app` and `create_template` ar
 Ask in plain language, in the WhatsApp chat:
 
 - "Turn on the boiler for 5 minutes" - it is turned on now and turned off 5 minutes later.
+- "Turn off the light for an hour" - the other way round: off now, on again an hour later.
 - "Turn off the living room AC in an hour", "Turn on the boiler at 06:00".
+- "Turn on the light in half an hour, for 40 minutes" - both kinds of time in one request: on in 30 minutes,
+  off 40 minutes after that. "Turn on the heater at 06:30 for an hour" works the same way.
+- "Turn on the boiler until 19:00", "Turn on the AC from 20:00 until 22:00".
 - "What is scheduled?", "Cancel the boiler schedule".
+
+No special word such as "schedule" or "timer" is needed: any request to turn something on or off that mentions a
+time is handled this way.
 
 How it behaves:
 
-- A device can be turned on or off after a number of minutes or at a clock time, up to 24 hours ahead. For anything
-  that repeats, use a Home Assistant automation.
+- A device can be turned on or off after a number of minutes or at a clock time, up to 24 hours ahead, and it
+  can stay that way for a limited time or until a clock time (up to 24 hours), after which the opposite is done
+  by itself. For anything that repeats, use a Home Assistant automation.
+- A "for a while" request is one step for the AI: the bridge itself switches the device and plans the opposite
+  action, so the second half cannot be forgotten.
 - When the time comes you get a WhatsApp message with the real outcome: "As scheduled, I turned off Boiler",
   "it was already off", or "I tried, but it is still on. Please check".
 - Schedules are stored by Home Assistant and survive a restart. If Home Assistant was down at the scheduled time, a

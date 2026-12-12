@@ -34,6 +34,16 @@ def _targets(res: object) -> list[tuple[str, str]]:
     return out
 
 
+def _own_now(res: object) -> tuple[bool, list[tuple[str, str]]] | None:
+    """(wanted on?, [(entity_id, name)]) when the bridge's own tool switched devices right away ("for N minutes")."""
+    now = res.get("now") if isinstance(res, dict) else None
+    if not isinstance(now, dict) or now.get("action") not in ("turn_on", "turn_off"):
+        return None
+    targets = [(x["id"], x.get("name") or x["id"]) for x in now.get("targets") or []
+               if isinstance(x, dict) and isinstance(x.get("id"), str)]
+    return now["action"] == "turn_on", targets
+
+
 def needs_after_check(results: list[tuple[str, object]]) -> bool:
     """True when the turn switched or set something this module can check (then wait a moment before 'after')."""
     for name, res in results:
@@ -60,12 +70,15 @@ def truth_notes(results: list[tuple[str, object]], before: dict[str, str], after
     for name, res in results:
         base = name.split("__", 1)[-1]
         actions += 1
-        targets = [(e, names.get(e, n)) for e, n in _targets(res) if e.split(".", 1)[0] in CHECKED]
-        if base in ON_OFF and targets:
-            want = ON_OFF[base] == "on"
+        own = None if base in ON_OFF else _own_now(res)
+        found = own[1] if own else _targets(res)
+        targets = [(e, names.get(e, n)) for e, n in found if e.split(".", 1)[0] in CHECKED]
+        if (base in ON_OFF or own) and targets:
+            want = own[0] if own else ON_OFF[base] == "on"
             already = [n for e, n in targets if _is_on(e.split(".", 1)[0], before.get(e)) is want]
             if len(already) == len(targets):
-                noops += 1
+                # the bridge's own tool also scheduled something: that part of the answer is real news
+                noops += 0 if own else 1
                 key = "truth_already_on" if want else "truth_already_off"
                 notes.extend(t[key].format(name=n) for n in already)
                 continue
