@@ -105,6 +105,26 @@ def test_truth_check_reads_what_the_bridge_tool_did_right_away():
                              EN)[1] is True
 
 
+def test_device_meant_by_the_words_of_the_user():
+    house = {"balcony": ["תאורת מרפסת", "אור מעל דלת המרפסת"], "living": ["אור סלון"], "boiler": ["דוד"],
+             "ac": ["מזגן סלון"]}
+    assert schedule.resolve_name("אור המרפסת", house) == ("balcony", [])  # said with "the", listed without it
+    assert schedule.resolve_name("הדוד", house) == ("boiler", [])
+    assert schedule.resolve_name("המזגן", house) == ("ac", [])  # there is only one
+    assert schedule.resolve_name("אור הסלון!", house) == ("living", [])
+    assert schedule.resolve_name("Living Room Lamp", {"a": ["living room lamp (corner)"], "b": ["Lamp"]})[0] == "a"
+    # two devices fit: not guessed, both are offered
+    key, close = schedule.resolve_name("אור", house)
+    assert key is None and set(close) == {"אור סלון", "אור מעל דלת המרפסת"}
+    # a name with exactly these words wins over a longer one
+    assert schedule.resolve_name("אור הסלון", {"a": ["אור סלון"], "b": ["אור סלון פינתי"]}) == ("a", [])
+    # no device holds all the words: nothing is guessed, the closest names are offered
+    key, close = schedule.resolve_name("אור המרפסת", {"balcony": ["תאורת מרפסת"], "boiler": ["דוד"]})
+    assert key is None and close == ["תאורת מרפסת"]
+    assert schedule.resolve_name("", house) == (None, [])
+    assert schedule.resolve_name("מקרר", house) == (None, [])
+
+
 def test_late_jobs():
     due = 1_000_000.0
     assert schedule.late_decision("turn_off", due, due + 6 * 3600) == "run"  # a boiler is never left on

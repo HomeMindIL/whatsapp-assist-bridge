@@ -63,7 +63,8 @@ def schedule_fields(v: Any) -> dict:
     """Tool parameters. v = the schema library of this Home Assistant version (voluptuous or probatio)."""
     return {
         v.Required("action", description="turn_on or turn_off"): v.In(list(schedule.ACTIONS)),
-        v.Optional("name", description="Name of the device, as the user said it"): str,
+        v.Optional("name", description="Name of the device, written exactly like one of its names in the overview "
+                                       "of the devices of this home, also when the user worded it differently"): str,
         v.Optional("area", description="Area name. Only together with domain, for all such devices in the area"): str,
         v.Optional("domain", description="Device type. Usually leave it out and pass just the name"):
             v.In(list(schedule.DOMAINS)),
@@ -262,14 +263,65 @@ def _display_name(ent_reg: er.EntityRegistry, state: State) -> str:
     return alias or state.name
 
 
+def _all_names(hass: HomeAssistant, ent_reg: er.EntityRegistry, state: State) -> list[str]:
+    """Every name Home Assistant itself accepts for this entity (its name and its aliases)."""
+    ent = ent_reg.async_get(state.entity_id)
+    names: list[Any] | None = None
+    getter = getattr(intent, "async_get_entity_aliases", None)  # newer Home Assistant versions
+    if getter is not None:
+        try:
+            # exactly Home Assistant's own list: an entity the user left without any name stays without one
+            names = list(getter(hass, ent, state=state))
+        except Exception:  # noqa: BLE001
+            names = None
+    if names is None:
+        names = [state.name, getattr(ent, "name", None), *((ent.aliases if ent else None) or ())]
+    return [n for n in names if isinstance(n, str) and n.strip()]
+
+
 def _match(hass: HomeAssistant, name: str | None, area: str | None, domain: str | None,
            assistant: str) -> tuple[list[State], str | None]:
     """(matching exposed states, error text for the AI)."""
-    result = intent.async_match_targets(hass, intent.MatchTargetsConstraints(
-        name=name, area_name=area, domains=[domain] if domain else list(schedule.DOMAINS), assistant=assistant))
+    every = list(schedule.DOMAINS)
+
+    def find(wanted: str | None, domains: list[str]) -> intent.MatchTargetsResult:
+        return intent.async_match_targets(hass, intent.MatchTargetsConstraints(
+            name=wanted, area_name=area, domains=domains, assistant=assistant))
+
+    result = find(name, [domain] if domain else every)
+    close: list[str] = []
+    not_found = (intent.MatchFailedReason.NAME, intent.MatchFailedReason.DOMAIN)
+    if not result.is_match and name and result.no_match_reason in not_found:
+        if domain:
+            # The name is the stronger hint: an AI often says "light" for a light that is wired as a switch.
+            result = find(name, every)
+        other_kind = False
+        if not result.is_match and result.no_match_reason == intent.MatchFailedReason.NAME:
+            # A device of another kind (a TV, a cover ...) has exactly this name: that one was meant, so a
+            # similar name of a device this tool can switch ("TV socket") is not taken instead.
+            anywhere = intent.async_match_targets(hass, intent.MatchTargetsConstraints(name=name, assistant=assistant))
+            other_kind = anywhere.is_match or anywhere.no_match_reason == intent.MatchFailedReason.DUPLICATE_NAME
+        if other_kind:
+            return [], (f"'{name}' is not a kind of device this tool can switch (it works for {SUPPORTED}), so nothing "
+                        "was switched and nothing was scheduled. Tell the user it could not be scheduled; "
+                        "do not pretend it was.")
+        if not result.is_match and result.no_match_reason == intent.MatchFailedReason.NAME:
+            # Home Assistant only accepts a name that is written exactly like the device's name or alias.
+            # An AI may pass the user's words instead ("the balcony light"): find the one device that is meant.
+            ent_reg = er.async_get(hass)
+            devices = {s.entity_id: _all_names(hass, ent_reg, s) for s in hass.states.async_all(every)
+                       if async_should_expose(hass, assistant, s.entity_id)}
+            entity_id, close = schedule.resolve_name(name, devices)
+            if entity_id:
+                # an entity id is accepted as a name; the area and the exposure are checked again
+                result = find(entity_id, every)
     if result.is_match:
         return [s for s in result.states if s.domain in schedule.DOMAINS], None
     reason = result.no_match_reason
+    if close:
+        return [], (f"No device is called '{name}', so nothing was switched and nothing was scheduled. The closest "
+                    f"device names are: {'; '.join(close)}. If one of them is clearly what the user meant, call "
+                    "this tool again with that name written exactly; otherwise ask the user which device they mean.")
     if reason == intent.MatchFailedReason.DUPLICATE_NAME:
         return [], f"More than one device is called {name}. Ask the user which one (for example by its area)."
     if reason == intent.MatchFailedReason.INVALID_AREA:
@@ -278,8 +330,19 @@ def _match(hass: HomeAssistant, name: str | None, area: str | None, domain: str 
                 f"This tool works for {SUPPORTED}. Tell the user it could not be scheduled; do not pretend it was.")
 
 
+def _logged(tool: str, args: dict[str, Any], res: dict) -> dict:
+    """One debug line per tool call: what the AI asked for and what it got back."""
+    _LOGGER.debug("WhatsApp tool %s %s -> %s", tool, {k: v for k, v in args.items() if v not in (None, "")},
+                  (res.get("error") or (res.get("result") or {}).get("message") or "").replace("\n", " | "))
+    return res
+
+
 async def tool_schedule(hass: HomeAssistant, context: Context | None, args: dict[str, Any],
                         assistant: str = "conversation") -> dict:
+    return _logged("ScheduleAction", args, await _schedule(hass, context, args, assistant))
+
+
+async def _schedule(hass: HomeAssistant, context: Context | None, args: dict[str, Any], assistant: str) -> dict:
     who = _who(hass, context)
     if who is None:
         return _fail("Scheduling is only available inside a WhatsApp conversation.")
@@ -352,6 +415,10 @@ def _describe(rt: Any, jobs: list[schedule.Job]) -> list[tuple[str, list[str], s
 
 
 async def tool_list(hass: HomeAssistant, context: Context | None) -> dict:
+    return _logged("GetScheduledActions", {}, await _list(hass, context))
+
+
+async def _list(hass: HomeAssistant, context: Context | None) -> dict:
     who = _who(hass, context)
     if who is None:
         return _fail("Scheduling is only available inside a WhatsApp conversation.")
@@ -363,6 +430,10 @@ async def tool_list(hass: HomeAssistant, context: Context | None) -> dict:
 
 async def tool_cancel(hass: HomeAssistant, context: Context | None, args: dict[str, Any],
                       assistant: str = "conversation") -> dict:
+    return _logged("CancelScheduledActions", args, await _cancel(hass, context, args, assistant))
+
+
+async def _cancel(hass: HomeAssistant, context: Context | None, args: dict[str, Any], assistant: str) -> dict:
     who = _who(hass, context)
     if who is None:
         return _fail("Scheduling is only available inside a WhatsApp conversation.")

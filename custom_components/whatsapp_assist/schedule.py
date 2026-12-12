@@ -17,6 +17,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 from datetime import datetime, timedelta
+from difflib import SequenceMatcher
 
 ACTIONS = ("turn_on", "turn_off")
 # Only devices whose on/off state the bridge can verify afterwards (same list as the truth check).
@@ -97,6 +98,61 @@ def _clock(value: object, after: datetime, label: str) -> datetime:
     if due <= after:
         due += timedelta(days=1)
     return due
+
+
+_PUNCTUATION = str.maketrans({c: " " for c in "\"'׳״.,;:!?()[]{}-_/\\"})
+
+
+def _words(name: object) -> frozenset[str]:
+    """The words of a device name for a tolerant comparison: case, punctuation and the Hebrew "the" do not count."""
+    words = set()
+    for word in str(name).casefold().translate(_PUNCTUATION).split():
+        if len(word) > 2 and word[0] == "ה":
+            word = word[1:]  # "המרפסת" = "מרפסת"
+        words.add(word)
+    return frozenset(words)
+
+
+def resolve_name(wanted: str, devices: dict[str, list[str]], limit: int = 6) -> tuple[str | None, list[str]]:
+    """Which device is meant by a name that is not written exactly like any device name.
+
+    devices = {key: [the names of that device]}. Returns (key of the one device that is meant, or None;
+    the closest device names, to offer the AI when no single device is meant).
+
+    People say "the balcony light" for a device called "Light above the balcony door". A device is meant
+    when its name has exactly the words that were said, or else when every word that was said appears in
+    one of its names - and no other device fits the same way. Anything less clear is not guessed.
+    """
+    want = _words(wanted)
+    if not want:
+        return None, []
+    same: set[str] = set()
+    holds: set[str] = set()
+    ranked: list[tuple[float, str, str]] = []  # (score, best name of the device, key)
+    plain = " ".join(sorted(want))
+    for key, names in devices.items():
+        best: tuple[float, str] | None = None
+        for name in names:
+            words = _words(name)
+            if not words:
+                continue
+            if words == want:
+                same.add(key)
+            if want <= words:
+                holds.add(key)
+            score = len(want & words) / len(want | words) + 0.5 * SequenceMatcher(
+                None, plain, " ".join(sorted(words))).ratio()
+            if best is None or score > best[0]:
+                best = (score, name)
+        if best is not None:
+            ranked.append((*best, key))
+    ranked.sort(key=lambda item: (-item[0], item[1]))
+    for fits in (same, holds):
+        if len(fits) == 1:
+            return next(iter(fits)), []
+        if fits:  # more than one device fits: not guessed, those are offered
+            return None, [name for _, name, key in ranked if key in fits][:limit]
+    return None, [name for score, name, _ in ranked[:limit] if score >= 0.35]
 
 
 def opposite(action: str) -> str:

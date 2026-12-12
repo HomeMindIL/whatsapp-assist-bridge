@@ -339,6 +339,82 @@ async def test_turned_off_for_a_while_when_it_was_already_off(home, sent, freeze
     assert home.states.get(LAMP).state == "on"
 
 
+def set_names(hass, entity_id: str, *aliases: str) -> None:
+    from homeassistant.helpers import entity_registry as er
+
+    er.async_get(hass).async_update_entity(entity_id, aliases=list(aliases))
+
+
+async def test_device_name_in_the_words_of_the_user(home, sent, freezer, caplog):
+    """The light is called 'תאורת מרפסת' and 'אור מעל דלת המרפסת', the user says 'אור המרפסת'."""
+    caplog.set_level("DEBUG", logger="custom_components.whatsapp_assist.scheduler")
+    set_names(home, LAMP, "תאורת מרפסת", "אור מעל דלת המרפסת")
+    ctx = whatsapp_turn(home)
+    ok, message, _ = await call(home, ctx, "ScheduleAction", action="turn_on", name="אור המרפסת", for_minutes=1)
+    assert ok, message
+    assert "17:41" in message and "תאורת מרפסת" in message
+    assert (home.states.get(LAMP).state, home.states.get(BOILER).state) == ("on", "off")
+    assert "WhatsApp tool ScheduleAction" in caplog.text and "for_minutes" in caplog.text  # for field reports
+    ok, message, _ = await call(home, ctx, "CancelScheduledActions", name="אור המרפסת")
+    assert ok and message.startswith("Cancelled:") and rt_of(home).scheduler.jobs == {}
+    # and written exactly like one of its names, as Home Assistant itself expects
+    ok, message, _ = await call(home, ctx, "ScheduleAction", action="turn_off", name="תאורת מרפסת", delay_minutes=1)
+    assert ok, message
+    await forward(home, freezer, minutes=1, seconds=1)
+    assert home.states.get(LAMP).state == "off"
+
+
+async def test_wrong_device_type_next_to_a_good_name(home, sent, freezer):
+    """An AI often says "light" for a light that is wired as a switch: the name decides."""
+    ctx = whatsapp_turn(home)
+    ok, message, _ = await call(home, ctx, "ScheduleAction", action="turn_on", name="Lamp", domain="light",
+                                for_minutes=1)
+    assert ok and message.startswith("Turned on Lamp."), message
+    set_names(home, BOILER, "תאורת מרפסת", "אור מעל דלת המרפסת")
+    ok, message, _ = await call(home, ctx, "ScheduleAction", action="turn_on", name="אור המרפסת", domain="switch",
+                                for_minutes=1)
+    assert ok and home.states.get(BOILER).state == "on", message
+    if not LEGACY:  # the built-in tools take a list of types, so an AI may send one here too
+        ok, message, _ = await call(home, ctx, "ScheduleAction", action="turn_off", name="Lamp",
+                                    domain=["light"], delay_minutes=1)
+        assert ok and message == "Scheduled: turn off Lamp at 17:41.", message
+
+
+async def test_device_of_another_kind_is_not_swapped_for_a_similar_name(home, sent, freezer):
+    """'Turn on the TV for an hour': the TV cannot be timed, and the 'TV socket' switch is not taken instead."""
+    home.states.async_set("media_player.tv", "off", {"friendly_name": "TV"})
+    async_expose_entity(home, "conversation", "media_player.tv", True)
+    set_names(home, LAMP, "TV socket")
+    ctx = whatsapp_turn(home)
+    ok, error, _ = await call(home, ctx, "ScheduleAction", action="turn_on", name="TV", for_minutes=60)
+    assert not ok and "not a kind of device" in error and "could not be scheduled" in error
+    assert home.states.get(LAMP).state == "off" and rt_of(home).scheduler.jobs == {}
+    # the socket itself, in the user's words, is still found
+    ok, message, _ = await call(home, ctx, "ScheduleAction", action="turn_on", name="the TV socket", for_minutes=60)
+    assert not ok  # "the" is an extra English word: not all the words are in the name, so it is not guessed
+    ok, message, _ = await call(home, ctx, "ScheduleAction", action="turn_on", name="socket", for_minutes=60)
+    assert ok and home.states.get(LAMP).state == "on", message
+
+
+async def test_unclear_device_name_is_not_guessed(home, sent, freezer):
+    ctx = whatsapp_turn(home)
+    set_names(home, LAMP, "תאורת מרפסת")  # does not hold the word "אור"
+    ok, error, _ = await call(home, ctx, "ScheduleAction", action="turn_on", name="אור המרפסת", for_minutes=1)
+    assert not ok and "nothing was switched" in error and "תאורת מרפסת" in error
+    assert "Boiler" not in error  # only names that are close are offered
+
+    set_names(home, LAMP, "אור מרפסת קדמית")
+    set_names(home, BOILER, "אור מרפסת אחורית")  # now two devices fit the words
+    ok, error, _ = await call(home, ctx, "ScheduleAction", action="turn_on", name="אור המרפסת", delay_minutes=5)
+    assert not ok and "אור מרפסת קדמית" in error and "אור מרפסת אחורית" in error
+
+    set_names(home, HIDDEN, "אור מחסן")  # not exposed to the assistant: never found this way, never offered
+    ok, error, _ = await call(home, ctx, "ScheduleAction", action="turn_on", name="המחסן", for_minutes=1)
+    assert not ok and "אור מחסן" not in error
+    assert {home.states.get(e).state for e in (BOILER, LAMP, HIDDEN)} == {"off"}
+    assert rt_of(home).scheduler.jobs == {}
+
+
 async def test_limited_time_when_it_was_already_on(home, sent, freezer):
     await turn(home, BOILER, True)
     ok, message, _ = await call(home, whatsapp_turn(home), "ScheduleAction", action="turn_on", name="Boiler",

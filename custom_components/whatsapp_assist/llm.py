@@ -31,7 +31,13 @@ class _BridgeTool(Tool):
 
     def _args(self, tool_input: ToolInput) -> dict[str, Any] | ToolResult:
         try:
-            return self.parameters(tool_input.tool_args)
+            args = dict(tool_input.tool_args or {})
+            domain = args.get("domain")
+            if isinstance(domain, (list, tuple)):  # the built-in tools take a list here, so an AI may send one
+                args.pop("domain")
+                if len(domain) == 1:
+                    args["domain"] = domain[0]
+            return self.parameters(args)
         except Exception as err:  # noqa: BLE001 - tell the AI what was wrong instead of failing the whole turn
             return _result({"success": False, "error": f"Invalid arguments: {err}"})
 
