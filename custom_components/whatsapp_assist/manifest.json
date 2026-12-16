@@ -2,7 +2,10 @@
   "domain": "whatsapp_assist",
   "name": "WhatsApp Assist Bridge",
   "after_dependencies": [
-    "mobile_app"
+    "mobile_app",
+    "stt",
+    "assist_pipeline",
+    "ffmpeg"
   ],
   "codeowners": [
     "@HomeMindIL"
@@ -20,5 +23,5 @@
   "issue_tracker": "https://github.com/HomeMindIL/whatsapp-assist-bridge/issues",
   "requirements": [],
   "single_config_entry": true,
-  "version": "1.3.0"
+  "version": "1.4.0"
 }

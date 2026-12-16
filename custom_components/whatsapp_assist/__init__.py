@@ -32,12 +32,13 @@ import homeassistant.helpers.config_validation as cv
 from homeassistant.helpers.storage import Store
 from homeassistant.util import slugify
 
-from . import api, scheduler as sched, truth
+from . import api, scheduler as sched, truth, voice
 from .const import (
     ACTION_ID_PREFIX, CONF_ACCESS_TOKEN, CONF_AGENT_ID, CONF_APP_SECRET, CONF_EXTRA_PROMPT, CONF_FALLBACK_AGENT_ID,
     CONF_GRAPH_VERSION, CONF_LANGUAGE, CONF_MIRROR_PHONE, CONF_PHONE_NUMBER_ID, CONF_SENDERS, CONF_SESSION_MINUTES,
-    CONF_TEMPLATE_LANGUAGE, CONF_TEMPLATE_NAME, CONF_VERIFY_TOKEN, CONF_WABA_ID, DEFAULT_GRAPH_VERSION, DEFAULT_LANGUAGE,
-    DEFAULT_COUNTRY_CODE, DEFAULT_MIRROR_PHONE, DEFAULT_SESSION_MINUTES, DEFAULT_TEMPLATE_NAME, DOMAIN, EVENT_FALLBACK,
+    CONF_STT_ENTITY, CONF_TEMPLATE_LANGUAGE, CONF_TEMPLATE_NAME, CONF_VERIFY_TOKEN, CONF_VOICE, CONF_VOICE_ECHO, CONF_WABA_ID,
+    DEFAULT_GRAPH_VERSION, DEFAULT_LANGUAGE, DEFAULT_COUNTRY_CODE, DEFAULT_MIRROR_PHONE, DEFAULT_SESSION_MINUTES,
+    DEFAULT_TEMPLATE_NAME, DEFAULT_VOICE, DEFAULT_VOICE_ECHO, DOMAIN, EVENT_FALLBACK,
     EVENT_MESSAGE, EVENT_PHONE_ACTION, MAX_BUTTONS, MAX_MESSAGE_AGE, MAX_TEXT, MIRROR_DEDUP_SECONDS, MIRROR_SKIP,
     WEBHOOK_PATH, WINDOW_SECONDS,
 )
@@ -529,6 +530,7 @@ async def handle_message(hass: HomeAssistant, rt: Runtime, msg: dict) -> None:
         return
     rt.touch(sender, now)
 
+    heard = ""  # what was understood from a voice note
     if mtype == "text":
         text = msg.get("text", {}).get("body", "").strip()
     elif mtype == "button":
@@ -540,6 +542,12 @@ async def handle_message(hass: HomeAssistant, rt: Runtime, msg: dict) -> None:
             await _phone_button(hass, rt, sender, user_id, bid, mid)
             return
         text = (it.get("button_reply") or it.get("list_reply") or {}).get("title", "").strip()
+    elif mtype == "audio" and rt.opt(CONF_VOICE, DEFAULT_VOICE):
+        status, text = await _voice_text(hass, rt, msg.get("audio") or {}, mid)
+        if status != voice.OK:
+            await send_text(hass, rt, sender, t[_VOICE_REPLIES[status]], reply_to=mid)
+            return
+        heard = text
     else:
         await send_text(hass, rt, sender, t["text_only"], reply_to=mid)
         return
@@ -549,7 +557,8 @@ async def handle_message(hass: HomeAssistant, rt: Runtime, msg: dict) -> None:
     context = Context(user_id=user_id)
     hass.bus.async_fire(EVENT_MESSAGE, {"person": person, "allowed": True, "type": mtype, "text": text}, context=context)
 
-    if text.lower() in RESET_WORDS:
+    # speech-to-text engines end a sentence with a full stop: "New chat." is still the reset word
+    if (text.rstrip(" .!?") if heard else text).lower() in RESET_WORDS:
         rt.sessions.pop(sender, None)
         await send_text(hass, rt, sender, t["new_chat"], reply_to=mid)
         return
@@ -560,7 +569,8 @@ async def handle_message(hass: HomeAssistant, rt: Runtime, msg: dict) -> None:
         # Own (non-ULID) id: HA keeps it as is, so after a failure we can look into that exact turn.
         conv_id = f"wa-{hashlib.sha256(sender.encode()).hexdigest()[:8]}-{int(now)}"
     rt.sessions[sender] = (conv_id, time.time())
-    prompt = " ".join(p for p in (t["prompt"], t["prompt_schedule"], rt.opt(CONF_EXTRA_PROMPT)) if p).strip()
+    prompt = " ".join(p for p in (t["prompt"], t["prompt_voice"] if heard else "", t["prompt_schedule"],
+                                  rt.opt(CONF_EXTRA_PROMPT)) if p).strip()
     before = {s.entity_id: s.state for s in hass.states.async_all()}  # for the truth check
 
     async def run(agent: str | None, cid: str) -> tuple[bool, str]:
@@ -619,8 +629,43 @@ async def handle_message(hass: HomeAssistant, rt: Runtime, msg: dict) -> None:
                         person, (res["error"] or "")[:300], res["label"], res["agent"], res["tried"], res["actions"])
         hass.bus.async_fire(EVENT_FALLBACK, {"person": person, "label": res["label"], "agent": res["agent"],
                                              "error": (res["error"] or "")[:300], "actions": res["actions"]})
-    await send_text(hass, rt, sender, speech or t["done"])
-    _LOGGER.debug("WhatsApp %s: %r -> %r", person, text[:200], (speech or "")[:200])
+    speech = speech or t["done"]
+    if heard and rt.opt(CONF_VOICE_ECHO, DEFAULT_VOICE_ECHO):
+        # the person sees what was understood, so a wrong word is noticed at once
+        speech = f"{t['voice_heard'].format(text=heard)}\n\n{speech}"
+    await send_text(hass, rt, sender, speech)
+    _LOGGER.debug("WhatsApp %s: %r -> %r", person, text[:200], speech[:200])
+
+
+_VOICE_REPLIES = {voice.NO_ENGINE: "text_only", voice.TOO_LONG: "voice_too_long", voice.FAILED: "voice_failed"}
+
+
+async def _voice_text(hass: HomeAssistant, rt: Runtime, audio: dict, mid: str) -> tuple[str, str]:
+    """A voice note -> (status, text). Runs only after the sender passed the same checks as for a text message.
+
+    The audio is fetched from Meta into memory and handed to Home Assistant's speech-to-text engine.
+    """
+    language = rt.opt(CONF_LANGUAGE, DEFAULT_LANGUAGE)
+    engine, engine_language = voice.find_engine(hass, rt.opt(CONF_STT_ENTITY) or None, language)
+    if engine is None:
+        _LOGGER.warning("WhatsApp: a voice note arrived, but Home Assistant has no speech-to-text engine "
+                        "(add one under Settings > Voice assistants)")
+        return voice.NO_ENGINE, ""
+    if engine_language is None:
+        _LOGGER.warning("WhatsApp: the speech-to-text engine does not support the language '%s'", language)
+        return voice.NO_ENGINE, ""
+    await mark_read_typing(hass, rt, mid)
+    try:
+        data, mime = await api.media(async_get_clientsession(hass), rt.opt(CONF_GRAPH_VERSION, DEFAULT_GRAPH_VERSION),
+                                     rt.opt(CONF_ACCESS_TOKEN), str(audio.get("id") or ""), voice.MAX_VOICE_BYTES)
+    except api.MediaTooLarge:
+        return voice.TOO_LONG, ""
+    except Exception as err:  # noqa: BLE001 - network, Meta, an unexpected answer: the person gets a clear reply
+        # an error of ours carries Meta's status; anything else may carry an address, so only its kind is logged
+        _LOGGER.warning("WhatsApp: could not download a voice note: %s",
+                        str(err)[:200] if isinstance(err, HomeAssistantError) else type(err).__name__)
+        return voice.FAILED, ""
+    return await voice.to_text(hass, data, mime or str(audio.get("mime_type") or ""), engine, engine_language)
 
 
 async def _truth_check(hass: HomeAssistant, results: list, before: dict[str, str], speech: str, t: dict[str, str]) -> str:

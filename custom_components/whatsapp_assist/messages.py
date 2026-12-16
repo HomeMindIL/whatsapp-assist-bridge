@@ -36,6 +36,13 @@ TEXTS: dict[str, dict[str, str]] = {
             "Use GetScheduledActions when asked what is scheduled, and CancelScheduledActions to cancel."
         ),
         "text_only": "For now I only understand text messages.",
+        "voice_heard": "🎤 Heard: {text}",
+        "voice_failed": "I could not make out the voice note. Please try again, or write it.",
+        "voice_too_long": "The voice note is too long for me. Up to a minute, please.",
+        "prompt_voice": (
+            "This message was spoken as a voice note and turned into text automatically, so a word may be wrong. "
+            "If it does not make sense for this home, do not guess: ask."
+        ),
         "new_chat": "Started a new conversation.",
         "done": "Done.",
         "busy": "The AI service is busy right now and I could not answer. Please try again in a minute.",
@@ -128,6 +135,13 @@ TEXTS: dict[str, dict[str, str]] = {
             "כששואלים מה מתוזמן השתמש ב-GetScheduledActions, ולביטול ב-CancelScheduledActions."
         ),
         "text_only": "כרגע אני מבין רק הודעות טקסט.",
+        "voice_heard": "🎤 שמעתי: {text}",
+        "voice_failed": "לא הצלחתי להבין את ההודעה הקולית. אפשר לנסות שוב, או לכתוב.",
+        "voice_too_long": "ההודעה הקולית ארוכה מדי בשבילי. עד דקה, בבקשה.",
+        "prompt_voice": (
+            "ההודעה הזאת נאמרה כהודעה קולית והומרה לטקסט אוטומטית, ולכן ייתכן שמילה בה שגויה. "
+            "אם היא לא הגיונית לבית הזה, אל תנחש: שאל."
+        ),
         "new_chat": "התחלנו שיחה חדשה.",
         "done": "בוצע.",
         "busy": "שירות הבינה המלאכותית עמוס כרגע ולא הצלחתי לענות. נסה שוב בעוד דקה.",

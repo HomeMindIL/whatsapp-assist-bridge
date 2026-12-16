@@ -14,12 +14,14 @@ from . import api, parse_senders
 from .const import (
     CONF_ACCESS_TOKEN, CONF_AGENT_ID, CONF_APP_SECRET, CONF_EXTRA_PROMPT, CONF_FALLBACK_AGENT_ID,
     CONF_GRAPH_VERSION, CONF_LANGUAGE, CONF_MIRROR_PHONE, CONF_PHONE_NUMBER_ID, CONF_PIN, CONF_SENDERS,
-    CONF_SESSION_MINUTES, CONF_TEMPLATE_LANGUAGE, CONF_TEMPLATE_NAME, CONF_VERIFY_TOKEN, CONF_WABA_ID,
-    DEFAULT_GRAPH_VERSION, DEFAULT_MIRROR_PHONE, DEFAULT_SESSION_MINUTES, DEFAULT_TEMPLATE_NAME, DOMAIN, WEBHOOK_PATH,
+    CONF_SESSION_MINUTES, CONF_STT_ENTITY, CONF_TEMPLATE_LANGUAGE, CONF_TEMPLATE_NAME, CONF_VERIFY_TOKEN, CONF_VOICE,
+    CONF_VOICE_ECHO, CONF_WABA_ID, DEFAULT_GRAPH_VERSION, DEFAULT_MIRROR_PHONE, DEFAULT_SESSION_MINUTES,
+    DEFAULT_TEMPLATE_NAME, DEFAULT_VOICE, DEFAULT_VOICE_ECHO, DOMAIN, WEBHOOK_PATH,
 )
 
 SECRET = selector.TextSelector(selector.TextSelectorConfig(type=selector.TextSelectorType.PASSWORD))
 AGENT = selector.EntitySelector(selector.EntitySelectorConfig(domain="conversation"))
+STT = selector.EntitySelector(selector.EntitySelectorConfig(domain="stt"))
 MULTI = selector.TextSelector(selector.TextSelectorConfig(multiline=True))
 LANG = selector.LanguageSelector(selector.LanguageSelectorConfig())
 
@@ -151,7 +153,8 @@ class WhatsAppAssistOptions(config_entries.OptionsFlow):
             for key in (CONF_ACCESS_TOKEN, CONF_APP_SECRET):
                 if not user_input.get(key):
                     user_input.pop(key, None)
-            for key in (CONF_AGENT_ID, CONF_FALLBACK_AGENT_ID, CONF_EXTRA_PROMPT, CONF_TEMPLATE_LANGUAGE, CONF_WABA_ID):
+            for key in (CONF_AGENT_ID, CONF_FALLBACK_AGENT_ID, CONF_EXTRA_PROMPT, CONF_TEMPLATE_LANGUAGE, CONF_WABA_ID,
+                        CONF_STT_ENTITY):
                 user_input.setdefault(key, "")  # a field the user cleared must really be cleared
             if bad := _clean_ids({**user_input, CONF_PIN: pin}):
                 errors[bad] = "digits"
@@ -185,6 +188,9 @@ class WhatsAppAssistOptions(config_entries.OptionsFlow):
             vol.Optional(CONF_LANGUAGE, default=cur.get(CONF_LANGUAGE) or self.hass.config.language or "en"): LANG,
             vol.Optional(CONF_SESSION_MINUTES, default=cur.get(CONF_SESSION_MINUTES, DEFAULT_SESSION_MINUTES)):
                 vol.All(vol.Coerce(int), vol.Range(1, 1440)),
+            vol.Required(CONF_VOICE, default=cur.get(CONF_VOICE, DEFAULT_VOICE)): bool,
+            vol.Optional(CONF_STT_ENTITY, description=opt(CONF_STT_ENTITY)): STT,
+            vol.Required(CONF_VOICE_ECHO, default=cur.get(CONF_VOICE_ECHO, DEFAULT_VOICE_ECHO)): bool,
             vol.Optional(CONF_EXTRA_PROMPT, description=opt(CONF_EXTRA_PROMPT)): MULTI,
             vol.Optional(CONF_TEMPLATE_NAME, default=cur.get(CONF_TEMPLATE_NAME, DEFAULT_TEMPLATE_NAME)): str,
             vol.Optional(CONF_TEMPLATE_LANGUAGE, description=opt(CONF_TEMPLATE_LANGUAGE)): str,

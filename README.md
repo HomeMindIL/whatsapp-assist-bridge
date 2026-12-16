@@ -26,6 +26,8 @@ devices in plain language, from anywhere.
   The built-in Assist tools can only act right now, so an AI would turn the boiler on and never turn it off. The bridge gives
   the AI its own scheduling tool, keeps the schedule across restarts, and reports in the chat what really happened when
   the time came. See [Scheduled actions](#scheduled-actions).
+- **Voice notes**: record instead of typing. The bridge turns the voice note into text with a speech-to-text engine
+  that you already have in Home Assistant, and handles it like a written message. See [Voice notes](#voice-notes).
 - English and Hebrew built in; other languages are easy to add.
 
 ## What you need
@@ -153,6 +155,40 @@ How it behaves:
 - It needs an AI conversation agent (Gemini, OpenAI, Claude, Ollama ...). Home Assistant's built-in sentence agent
   cannot use tools.
 
+## Voice notes
+
+Send the bot a voice note instead of typing: "turn on the boiler for half an hour". The answer starts with what was
+understood ("🎤 Heard: turn on the boiler for half an hour"), so a wrong word is noticed at once, and continues like
+the answer to a written message.
+
+What it needs:
+
+- A **speech-to-text engine in Home Assistant** (Settings > Voice assistants). Any engine works, for example
+  Home Assistant Cloud, a Whisper add-on (local), or the speech-to-text of an AI integration. No extra key is entered
+  in this integration. By default the engine of your preferred voice assistant is used; another one can be picked in
+  the options of the integration.
+- The engine must support the language of the integration. How well speech is understood depends on the engine and
+  on the language.
+- **ffmpeg** (part of Home Assistant OS and of the official container). It turns WhatsApp's audio into the format
+  every engine accepts. Without ffmpeg only engines that accept OGG/Opus directly can be used.
+- Nothing new in the Meta app.
+
+How it behaves:
+
+- Up to about one minute per voice note (and 2 MB). A longer one gets a short answer asking for a shorter note.
+- If the speech is not understood, the bot says so and does nothing. It never guesses a command.
+- Without a speech-to-text engine the bot answers, as before, that it understands text only.
+- Only people on the allowed list are served, with the same checks as for a written message. A voice note from another
+  number is not even downloaded.
+- The audio is downloaded from Meta into memory, handed to your speech-to-text engine and dropped. It is not written to
+  disk and not logged. The recognised text is treated like a typed message from then on.
+- Audio files that are forwarded to the bot are treated the same way.
+- The bot answers in text. Voice answers are not supported.
+- Options: "Understand voice notes" (on by default), the engine, and "Start the answer with what was heard".
+
+Cost: depends on your speech-to-text engine. A local engine is free, Home Assistant Cloud includes it in the
+subscription, and an AI provider may charge for usage.
+
 ## Security notes
 
 - Only numbers on the allow-list are answered. Messages from other numbers are ignored and logged without the number.
@@ -160,17 +196,23 @@ How it behaves:
 - Anything your conversation agent can control (the entities exposed to Assist) can be controlled from WhatsApp. Review
   Settings > Voice assistants > **Expose** and do not expose locks, alarms or gates unless you really want that.
 - Message text passes through Meta (WhatsApp) and through your AI provider. Read their privacy terms.
+- A voice note is sent to the speech-to-text engine you set up in Home Assistant. If that engine is a cloud service,
+  the recording leaves your home to that service. Use a local engine, or switch voice notes off in the options, if
+  you do not want that.
+- To download a voice note the integration sends your access token to Meta's media servers, as Meta's API requires.
+  The download address is checked to be one of Meta's hosts first, and redirects are not followed.
 - Your credentials are stored only in Home Assistant's config entry storage.
 - Deleting the integration also deletes what it saved in Home Assistant's storage (when each person last wrote,
   schedules that were still waiting).
-- Incoming message text is fired as the `whatsapp_assist_message` event, so it is kept in your Home Assistant database
+- Incoming message text (for a voice note: the recognised text) is fired as the `whatsapp_assist_message` event, so it is kept in your Home Assistant database
   like other events (exclude it in the recorder settings if you prefer).
 - Meta's WhatsApp Business terms do not allow general-purpose AI chatbots. The bridge tells the agent to answer only
   about the home.
 
 ## Events
 
-- `whatsapp_assist_message` for each incoming message (`person`, `text`, `allowed`).
+- `whatsapp_assist_message` for each incoming message (`person`, `text`, `allowed`, `type`). For a voice note
+  `type` is `audio` and `text` is what was understood.
 - `whatsapp_assist_agent_fallback` when the main agent failed and the retry or backup path was used.
 
 ## License

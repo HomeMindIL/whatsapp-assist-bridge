@@ -57,12 +57,17 @@
           "graph_version": "Graph API version",
           "waba_id": "WhatsApp Business Account ID",
           "pin": "Two-step verification PIN (6 digits, optional)",
-          "mirror_phone": "Also send phone notifications to WhatsApp"
+          "mirror_phone": "Also send phone notifications to WhatsApp",
+          "voice_notes": "Understand voice notes",
+          "stt_entity": "Speech-to-text engine for voice notes (empty = the one of your voice assistant)",
+          "voice_echo": "Start the answer to a voice note with what was heard"
         },
         "data_description": {
           "waba_id": "Shown next to the phone number ID in WhatsApp > API Setup. Used to connect the app to your WhatsApp account and to create the alert template.",
           "pin": "Registers the number for the bot. If the number has no PIN yet, choose any 6 digits and keep them. Leave empty if the number is already registered. It is used once and not stored.",
-          "mirror_phone": "Every notification your automations send to a person's Home Assistant phone app also arrives on WhatsApp, buttons included. Outside WhatsApp's 24-hour window it is sent with the alert template, which Meta may charge for."
+          "mirror_phone": "Every notification your automations send to a person's Home Assistant phone app also arrives on WhatsApp, buttons included. Outside WhatsApp's 24-hour window it is sent with the alert template, which Meta may charge for.",
+          "voice_notes": "A voice note is turned into text by a speech-to-text engine of Home Assistant (Settings > Voice assistants), then handled like a written message. The audio is sent to that engine only and is not saved. Without an engine the bot keeps answering that it understands text only.",
+          "voice_echo": "Shows the person what was understood, so a wrong word is noticed at once."
         }
       }
     },

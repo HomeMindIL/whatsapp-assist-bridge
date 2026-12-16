@@ -17,6 +17,9 @@ CONF_TEMPLATE_LANGUAGE = "template_language"
 CONF_EXTRA_PROMPT = "extra_prompt"
 CONF_WABA_ID = "waba_id"  # WhatsApp Business Account ID (for the app subscription and the alert template)
 CONF_PIN = "pin"  # two-step verification PIN: used once to register the number, never stored
+CONF_VOICE = "voice_notes"  # understand voice notes (needs a speech-to-text engine in Home Assistant)
+CONF_STT_ENTITY = "stt_entity"  # empty = the engine of the preferred voice assistant
+CONF_VOICE_ECHO = "voice_echo"  # start the answer with what was heard
 CONF_MIRROR_PHONE = "mirror_phone"  # also send every phone notification (notify.mobile_app_*) to WhatsApp
 
 DEFAULT_GRAPH_VERSION = "v24.0"
@@ -25,6 +28,8 @@ DEFAULT_COUNTRY_CODE = "972"  # local numbers (leading 0) are treated as Israeli
 DEFAULT_SESSION_MINUTES = 30
 DEFAULT_TEMPLATE_NAME = "home_alert"
 DEFAULT_MIRROR_PHONE = True
+DEFAULT_VOICE = True
+DEFAULT_VOICE_ECHO = True
 
 WEBHOOK_PATH = "/api/whatsapp_assist/webhook"
 EVENT_MESSAGE = "whatsapp_assist_message"
