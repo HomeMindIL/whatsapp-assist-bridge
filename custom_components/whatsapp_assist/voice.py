@@ -151,5 +151,9 @@ async def to_text(hass: HomeAssistant, audio: bytes, mime_type: str, engine, lan
         return FAILED, ""
     text = " ".join((result.text or "").split())
     if result.result != stt.SpeechResultState.SUCCESS or not text:
+        _LOGGER.debug("WhatsApp voice note: nothing understood (engine result: %s)", result.result)
         return FAILED, ""
+    _LOGGER.debug("WhatsApp voice note: understood %d characters from %.1f s of audio (%s, %s)", len(text),
+                  len(payload) / PCM_BYTES_PER_SECOND if meta.format == stt.AudioFormats.WAV else 0.0,
+                  meta.format, meta.language)
     return OK, text[:MAX_TRANSCRIPT]

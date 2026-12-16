@@ -182,6 +182,9 @@ How it behaves:
 
 - Up to about one minute per voice note (and 2 MB). A longer one gets a short answer asking for a shorter note.
 - If the speech is not understood, the bot says so and does nothing. It never guesses a command.
+- The "Heard" line shows the text exactly as the engine returned it. An engine can get a word wrong or put a full stop
+  in the middle of a sentence; the AI is told that the text came from speech and usually still understands the request.
+  If the answer does not fit what you said, say it again or write it.
 - Without a speech-to-text engine the bot answers, as before, that it understands text only.
 - Only people on the allowed list are served, with the same checks as for a written message. A voice note from another
   number is not even downloaded.

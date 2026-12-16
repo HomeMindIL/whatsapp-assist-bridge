@@ -252,7 +252,9 @@ async def test_engine_without_the_language(home, engine, meta, decoded, agent, s
 
 
 @pytest.mark.parametrize("how", ["error_state", "no_text", "only_spaces", "raises"])
-async def test_nothing_is_guessed_when_the_speech_is_not_understood(home, engine, meta, decoded, agent, sent, how):
+async def test_nothing_is_guessed_when_the_speech_is_not_understood(home, engine, meta, decoded, agent, sent, how,
+                                                                    caplog):
+    caplog.set_level("DEBUG")
     if how == "error_state":
         engine.state_of_result = stt.SpeechResultState.ERROR
     elif how == "no_text":
@@ -264,6 +266,8 @@ async def test_nothing_is_guessed_when_the_speech_is_not_understood(home, engine
     await bridge.handle_message(home, rt_of(home), voice_note())
     assert texts_of(sent) == ["I could not make out the voice note. Please try again, or write it."]
     assert agent.texts == [] and home.states.get(BOILER).state == "off"
+    # the owner can see in the log what happened, without the audio or any text
+    assert ("speech-to-text failed" if how == "raises" else "nothing understood") in caplog.text
 
 
 async def test_file_that_is_declared_too_large_is_not_downloaded(home, engine, decoded, agent, sent):
