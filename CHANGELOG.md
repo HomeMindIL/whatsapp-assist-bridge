@@ -4,6 +4,11 @@
 
 Voice notes.
 
+**On by default after the update.** If your Home Assistant already has a speech-to-text engine, the bot starts
+understanding voice notes as soon as you update, with no setup. If that engine is a cloud service, the recordings of
+the voice notes are sent to that service. To turn it off: Settings > Devices & services > WhatsApp Assist Bridge >
+Configure, and switch off "Understand voice notes" (or pick a local engine there).
+
 - A voice note sent to the bot is turned into text by a speech-to-text engine of Home Assistant and handled like a
   written message: same allowed-people checks, same conversation, scheduling, truth check and fallback.
 - The engine is the one of the preferred voice assistant, or the one picked in the options. No extra key.

@@ -161,6 +161,11 @@ Send the bot a voice note instead of typing: "turn on the boiler for half an hou
 understood ("🎤 Heard: turn on the boiler for half an hour"), so a wrong word is noticed at once, and continues like
 the answer to a written message.
 
+**On by default after the update.** If your Home Assistant already has a speech-to-text engine, the bot starts
+understanding voice notes as soon as you update, with no setup. If that engine is a cloud service, the recordings of
+the voice notes are sent to that service. To turn it off: Settings > Devices & services > WhatsApp Assist Bridge >
+Configure, and switch off "Understand voice notes" (or pick a local engine there).
+
 What it needs:
 
 - A **speech-to-text engine in Home Assistant** (Settings > Voice assistants). Any engine works, for example
